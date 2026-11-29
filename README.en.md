@@ -473,3 +473,7 @@ bash scripts/check.sh
 - `Tests/MyTermCoreTests`, `scripts/`: core/integration checks, packaging and installation validation.
 
 Version changes belong in the [release history](CHANGELOG.en.md). README documents usage and limits without hardcoding a latest-version number.
+
+## License
+
+Project code is licensed under the [MIT License](LICENSE). Third-party components retain their respective licenses.

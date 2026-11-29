@@ -471,3 +471,7 @@ bash scripts/check.sh
 - `Tests/MyTermCoreTests`、`scripts/`：核心、集成、打包及安装验证。
 
 功能变更和历史发布记录统一维护在 [CHANGELOG.md](CHANGELOG.md)，README 描述使用方式与边界，不维护固定的“最新版本”编号。
+
+## 许可证
+
+项目代码采用 [MIT 许可证](LICENSE)。第三方组件沿用各自的许可证。
