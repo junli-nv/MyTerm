@@ -50,6 +50,17 @@ final class SSHKeySettingsState: ObservableObject {
             alert.accessoryView = view; alert.runModal()
         } catch { message = "此密钥没有附带 .pub 公钥文件。可将同名 .pub 放在原私钥旁后重新导入。" }
     }
+    func copyPublic(_ key: ManagedSSHKey, to pasteboard: NSPasteboard = .general) {
+        do {
+            // Read on every click and before touching the clipboard, as the
+            // companion file may have changed since the list was displayed.
+            let text = try String(contentsOfFile: key.url.path + ".pub", encoding: .utf8)
+            pasteboard.clearContents()
+            message = pasteboard.setString(text, forType: .string) ? "公钥已复制。" : "复制公钥失败，请重试。"
+        } catch {
+            message = "无法读取公钥，请确认同名 .pub 文件存在且可读。"
+        }
+    }
     /// Recheck immediately before deletion; list contents may be stale after editing a session.
     func delete(_ key: ManagedSSHKey, confirm: (Bool, [String]) -> Bool) throws {
         guard confirm(false, SSHKeyAssociations.matching(key, references: referenceProvider())) else { return }
@@ -114,15 +125,41 @@ struct SSHKeySettingsView: View {
                     } else {
                         Text("未发现应用内显式引用").font(.caption).foregroundStyle(.secondary)
                     }
-                    HStack {
+                    HStack(spacing: 12) {
                         Button("查看公钥") { state.showPublic(key) }
+                        SSHKeyCopyButton(identifier: "sshkeys.copy." + key.id) { state.copyPublic(key) }
+                            .fixedSize()
                         Button("删除", role: .destructive) { state.delete(key) }
-                    }
+                    }.buttonStyle(.borderless)
                 }.padding(.vertical, 4)
             }
             if state.keys.isEmpty { Text("暂无导入的密钥").foregroundStyle(.secondary) }
             Text(L10n.text(state.message)).font(.caption)
         }.padding(24).onAppear(perform: state.refresh)
             .onChange(of: interfaceLanguage.selection) { _, _ in state.refresh() }
+    }
+}
+
+struct SSHKeyCopyButton: NSViewRepresentable {
+    let identifier: String
+    let action: () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: "", target: context.coordinator, action: #selector(Coordinator.copyKey))
+        button.bezelStyle = .inline
+        button.isBordered = false
+        button.font = .systemFont(ofSize: NSFont.systemFontSize)
+        return button
+    }
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.action = action
+        button.identifier = NSUserInterfaceItemIdentifier(identifier)
+        button.title = L10n.text("复制公钥")
+        button.setAccessibilityLabel(button.title)
+    }
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
+        @objc func copyKey() { action() }
     }
 }

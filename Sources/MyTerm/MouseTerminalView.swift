@@ -314,7 +314,7 @@ class MouseTerminalView: LocalProcessTerminalView {
         scrollbackReplay.cancel()
         onPaneFocus?()
         progressiveDoubleClickSelection = true
-        singleClickSelectsWhitespaceWord = true
+        singleClickSelectsWhitespaceWord = preferences.textSelectionMode == .singleClickWord
         selection.allowCoordinateSelection = getTerminal().isDisplayBufferAlternate && !usesApplicationScrolling
         super.mouseDown(with: event)
     }

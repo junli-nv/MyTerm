@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from desktop_session import desktop_block_reason
 
 
 def main():
@@ -95,6 +96,14 @@ def main():
     save_summary()
     print(f"App: {app}\nConfiguration: {args.configuration}\nLogs: {logs}", flush=True)
     for name, command, timeout in suites:
+        if name in gui_suites and (reason := desktop_block_reason()):
+            results.append(dict(suite=name, status="blocked", reason=reason))
+            save_summary()
+            print(f"BLOCKED: {name}: {reason}", flush=True)
+            failed = True
+            if not args.keep_going:
+                return 1
+            continue
         if gui_blocked and name in gui_suites:
             results.append(dict(suite=name, status="blocked", reason="Earlier GUI failure may have left active fixtures"))
             save_summary()
@@ -110,9 +119,20 @@ def main():
             except subprocess.TimeoutExpired:
                 log.write(f"\nFAIL: suite exceeded {timeout} seconds\n")
                 code = 124
-        results.append(dict(suite=name, status="passed" if code == 0 else "failed", exit_code=code, seconds=round(time.monotonic() - started, 2)))
+        blocked_reason = None
+        if name in gui_suites and code != 0:
+            blocked_reason = desktop_block_reason()
+        if name in gui_suites and code == 2:
+            message = (logs / f"{name}.log").read_text(errors="replace")
+            if message.startswith("BLOCKED: "):
+                blocked_reason = message.splitlines()[0].removeprefix("BLOCKED: ")
+        status = "blocked" if blocked_reason else ("passed" if code == 0 else "failed")
+        entry = dict(suite=name, status=status, exit_code=code, seconds=round(time.monotonic() - started, 2))
+        if blocked_reason:
+            entry["reason"] = blocked_reason
+        results.append(entry)
         save_summary()
-        print(f"{'PASS' if code == 0 else 'FAIL'}: {name} ({results[-1]['seconds']}s)", flush=True)
+        print(f"{'BLOCKED' if blocked_reason else ('PASS' if code == 0 else 'FAIL')}: {name} ({results[-1]['seconds']}s)", flush=True)
         if code != 0:
             failed = True
             gui_blocked = gui_blocked or name in gui_suites

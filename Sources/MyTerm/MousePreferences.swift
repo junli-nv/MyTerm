@@ -4,6 +4,9 @@ import SwiftUI
 final class MousePreferences: ObservableObject {
     static let shared = MousePreferences()
     private let defaults: UserDefaults
+    @Published var textSelectionMode: TerminalSelectionMode {
+        didSet { defaults.set(textSelectionMode.rawValue, forKey: "mouse.textSelectionMode") }
+    }
     @Published var fullscreenScroll: FullscreenScrollMode {
         didSet { defaults.set(fullscreenScroll.rawValue, forKey: "mouse.fullscreenScroll") }
     }
@@ -19,6 +22,7 @@ final class MousePreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        textSelectionMode = TerminalSelectionMode(rawValue: defaults.string(forKey: "mouse.textSelectionMode") ?? "") ?? .singleClickWord
         defaults.register(defaults: ["mouse.rightClickPastes": true, "mouse.copyOnSelection": true, "terminal.disableBell": true])
         fullscreenScroll = FullscreenScrollMode(rawValue: defaults.string(forKey: "mouse.fullscreenScroll") ?? "") ?? .fast
         disableBell = defaults.bool(forKey: "terminal.disableBell")
@@ -99,6 +103,14 @@ private struct MouseSettingsView: View {
         ScrollView {
         VStack(alignment: .leading, spacing: 18) {
             Text("鼠标与响铃").font(.title2.bold())
+            HStack {
+                Text("文本选择方式").fixedSize(horizontal: false, vertical: true)
+                TerminalSelectionModePicker(selection: $preferences.textSelectionMode)
+                    .frame(width: 200)
+                Spacer(minLength: 0)
+            }
+            Text(L10n.text(preferences.textSelectionMode.detail))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle("选中文本后自动复制", isOn: $preferences.copyOnSelection)
             Toggle("右键直接粘贴", isOn: $preferences.rightClickPastes)
             Text("开启后，按住 Shift 再右键仍可打开菜单。\n⌘C 复制、⌘V 粘贴始终可用。")

@@ -16,7 +16,12 @@ enum TerminalCopyCheck {
             if !items.isEmpty { clipboard.writeObjects(items) }
         }
         try TerminalSingleClickCheck.run()
-        try TerminalSelectionCheck.run()
+        try TerminalSelectionModeCheck.run()
+        for mode in TerminalSelectionMode.allCases { try TerminalSelectionCheck.run(mode: mode) }
+        let suite = "MyTerm.CopyCheck.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MousePreferences(defaults: defaults)
         func require(_ condition: Bool, _ message: String) throws {
             if !condition { throw ConfigurationError.invalid("Terminal copy: " + message) }
         }
@@ -32,6 +37,7 @@ enum TerminalCopyCheck {
             }
         }
         let clicked = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        clicked.preferences = preferences
         for alternate in [false, true] {
             clicked.resize(cols: 10, rows: 8)
             let record = "hello world: 中文 abcdefghij END"
@@ -73,7 +79,9 @@ enum TerminalCopyCheck {
         }
         print("PASS: single-click tokens and first-double logical rows: whitespace tokens, punctuation, CJK, soft wraps, repeat/quad click and remote mouse routing")
         let view = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        view.preferences = preferences
         let streaming = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        streaming.preferences = preferences
         streaming.resize(cols: 40, rows: 12)
         streaming.feed(text: (0...7).map { "KEEP_\($0)\r\n" }.joined())
         let lineHeight = streaming.getOptimalFrameSize().height / 12
@@ -141,6 +149,7 @@ enum TerminalCopyCheck {
         try require(clipboard.string(forType: .string) == "1234567890\nABCDEFGHIJ\nend", "Full-width hard newline was joined")
         // Real font changes invoke the terminal's resize/reflow path.
         let zoom = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 800))
+        zoom.preferences = preferences
         let paragraph = String(repeating: "abc中文DEF ", count: 30) + "END"
         zoom.feed(text: paragraph + "\r\nsecond logical line")
         var widths = Set<Int>()
@@ -160,6 +169,7 @@ enum TerminalCopyCheck {
         }
         try require(widths.count >= 3, "Font test did not resize the grid")
         let replay = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        replay.preferences = preferences
         var dimensions = (0, 0)
         var joinedStages: [String] = []
         for frame in try JSONDecoder().decode([Frame].self, from: Data(base64Encoded: TmuxLessCopyFixture.data)!) {

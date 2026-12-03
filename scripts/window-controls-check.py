@@ -4,8 +4,12 @@ import os
 import pathlib
 import subprocess
 import sys
+from desktop_session import desktop_block_reason
 
 app = pathlib.Path(sys.argv[1]).resolve()
+if reason := desktop_block_reason():
+    print(f"BLOCKED: {reason}", flush=True)
+    raise SystemExit(2)
 # The bilingual layout, native-menu and real-transfer suites have individual
 # bounded waits. Leave headroom for their cumulative duration on a busy desktop.
 try:
@@ -13,8 +17,16 @@ try:
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
 except subprocess.TimeoutExpired as error:
     captured = error.stdout or b""
+    if reason := desktop_block_reason():
+        print(f"BLOCKED: {reason}", flush=True)
+        print(captured.decode(errors="replace") if isinstance(captured, bytes) else captured, end="", flush=True)
+        raise SystemExit(2)
     print(captured.decode(errors="replace") if isinstance(captured, bytes) else captured, end="", flush=True)
     raise
+if reason := desktop_block_reason():
+    print(f"BLOCKED: {reason}", flush=True)
+    print(result.stdout, end='')
+    raise SystemExit(2)
 print(result.stdout, end='')
 if result.returncode or 'PASS: window controls:' not in result.stdout:
     raise SystemExit(result.returncode or 1)

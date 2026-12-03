@@ -10,10 +10,13 @@ enum SettingsTabsCheck {
         let controller = MouseSettingsController.shared
         let language = LanguagePreferences.shared, original = LanguagePreferences.shared.selection
         let originalPage = controller.selection.page
+        let preferences = MousePreferences.shared
+        let originalSelectionMode = preferences.textSelectionMode
         controller.present()
         defer {
             language.selection = original
             controller.selection.page = originalPage
+            preferences.textSelectionMode = originalSelectionMode
             controller.window?.orderOut(nil)
         }
         let window = controller.window!, root = window.contentView!
@@ -24,12 +27,12 @@ enum SettingsTabsCheck {
         }
         try require(window.collectionBehavior.contains(.moveToActiveSpace), "Settings must follow the active desktop")
         try require(!window.collectionBehavior.contains(.canJoinAllSpaces), "Settings must not appear on every desktop")
-        for locale in [InterfaceLanguage.english, .chinese, .english, .chinese] {
+        for (visit, locale) in [InterfaceLanguage.english, .chinese, .english, .chinese].enumerated() {
             let selected = controller.selection.page
             language.selection = locale
             settle()
             try require(controller.selection.page == selected, "Locale change lost the selected page")
-            window.setContentSize(NSSize(width: locale == .english ? 940 : 1080, height: locale == .english ? 620 : 760))
+            window.setContentSize(NSSize(width: visit < 2 ? 940 : 1080, height: visit < 2 ? 620 : 760))
             settle()
             let tabs = descendants(root).compactMap { $0 as? SettingsNativeTab }
             try require(tabs.count == SettingsPage.allCases.count, "All settings categories must remain visible")
@@ -54,6 +57,29 @@ enum SettingsTabsCheck {
                 try require(controller.selection.page == page, "Actual tab click did not select page")
                 try require(tab.state == .on, "Selected tab is not indicated")
                 if page == .terminal {
+                    guard let popup = descendants(root).compactMap({ $0 as? NSPopUpButton }).first(where: {
+                        $0.identifier?.rawValue == "terminal.selectionMode"
+                    }) else { throw ConfigurationError.invalid("Text-selection mode picker missing") }
+                    try require(popup.itemTitles == TerminalSelectionMode.allCases.map { L10n.text($0.title) }, "Selection mode titles did not follow locale")
+                    popup.scrollToVisible(popup.bounds)
+                    settle()
+                    try require(popup.visibleRect.height > 10 && root.bounds.contains(popup.convert(popup.bounds, to: root)), "Selection mode picker is clipped")
+                    try require(popup.bounds.width >= 150 && popup.bounds.width <= 220, "Selection mode picker is excessively wide")
+                    for (index, mode) in TerminalSelectionMode.allCases.enumerated() {
+                        popup.selectItem(at: index)
+                        try require(popup.sendAction(popup.action, to: popup.target), "Selection mode native action was not dispatched")
+                        settle()
+                        try require(preferences.textSelectionMode == mode && popup.titleOfSelectedItem == L10n.text(mode.title), "Selection mode picker did not update its preference")
+                        let titleWidth = (popup.titleOfSelectedItem ?? "").size(withAttributes: [.font: popup.font ?? NSFont.systemFont(ofSize: 13)]).width
+                        try require(titleWidth + 28 <= popup.bounds.width, "Selection mode title is truncated")
+                        try TerminalSelectionModeCheck.verifySettingsEffect(preferences)
+                    }
+                    if let index = CommandLine.arguments.firstIndex(of: "--selection-settings-snapshots"), CommandLine.arguments.indices.contains(index + 1),
+                       let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+                        root.cacheDisplay(in: root.bounds, to: bitmap)
+                        let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+                        try bitmap.representation(using: .png, properties: [:])?.write(to: directory.appendingPathComponent("selection-\(locale.rawValue)-\(visit).png"))
+                    }
                     let scrolls = descendants(root).compactMap { $0 as? NSScrollView }
                     try require(!scrolls.isEmpty, "Terminal/history settings are not scrollable")
                     for scroll in scrolls {

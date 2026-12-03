@@ -18,7 +18,7 @@ func checkBackupAndRates() throws {
     let store = SQLitePasswordStore(directory: root.appendingPathComponent("source"))
     try store.save("synthetic-backup-password", account: "test", label: "test@example.com")
     try store.rename("test", name: "Backup credential name")
-    let props = try PropertyListSerialization.data(fromPropertyList: ["mouse.copyOnSelection": true, "interface.language": "english"], format: .binary, options: 0)
+    let props = try PropertyListSerialization.data(fromPropertyList: ["mouse.copyOnSelection": true, "mouse.textSelectionMode": "doubleClickWord", "interface.language": "english"], format: .binary, options: 0)
     let execution = CodexExecutionLimits(commandBytes: 32768, timeoutSeconds: 180, outputMiB: 8, alwaysAllow: true)
     let executionProps = try PropertyListSerialization.data(fromPropertyList: ["codex.executionSettings": JSONEncoder().encode(execution)], format: .binary, options: 0)
     try PreferencesBackup(files: [:], preferences: executionProps).validate()

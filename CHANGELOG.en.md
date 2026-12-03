@@ -5,6 +5,18 @@
 
 These English summaries cover the archived release notes; they are not full translations. Each entry links to the original detailed record, which may be Chinese or bilingual. Historical defaults, limitations and validation results apply only to that release. See the [current user guide](README.en.md) for present behavior. Source tags and these records remain available after old release binaries are removed.
 
+<a id="version-3.5.1"></a>
+
+# MyTerm 3.5.1
+
+Compact the text-selection popup and add public-key copying, with bilingual layout and actual clipboard checks. [Release notes / 发布说明](packaging/RELEASE-NOTES-3.5.1.md)
+
+<a id="version-3.5"></a>
+
+# MyTerm 3.5
+
+Configure two terminal-selection gesture presets, preserving the current default and existing selection fixes, with shared regression coverage for both modes. [Release notes / 发布说明](packaging/RELEASE-NOTES-3.5.md)
+
 <a id="version-3.4.12"></a>
 
 # MyTerm 3.4.12

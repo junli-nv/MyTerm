@@ -9,7 +9,13 @@ enum TerminalSelectionCheck {
         let name: String, data: String, expected: String
         let cols: Int, rows: Int, targetRow: Int
     }
-    static func run() throws {
+    static func run(mode: TerminalSelectionMode) throws {
+        let suite = "MyTerm.TmuxSelectionCheck.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = MousePreferences(defaults: defaults)
+        preferences.textSelectionMode = mode
+        let tokenCounts = mode == .singleClickWord ? [1] : [1, 2]
         func require(_ value: Bool, _ message: String) throws {
             if !value { throw ConfigurationError.invalid("Terminal selection: " + message) }
         }
@@ -26,6 +32,7 @@ enum TerminalSelectionCheck {
             }
         }
         let view = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        view.preferences = preferences
         let frames = try JSONDecoder().decode([Frame].self, from: Data(base64Encoded: TmuxCopyModeFixture.data, options: .ignoreUnknownCharacters)!)
         var checked = [String]()
         for frame in frames {
@@ -38,7 +45,7 @@ enum TerminalSelectionCheck {
             let before = view.getTerminal().getBufferAsData()
             let wrapFlags = (0..<frame.rows).map { view.getTerminal().getLine(row: $0)?.isWrapped }
             let word = String(frame.expected.split(separator: " ")[0])
-            click(view, row: frame.targetRow, counts: [1])
+            click(view, row: frame.targetRow, counts: tokenCounts)
             try require(view.selection.getSelectedText() == word, "\(frame.name): single-click expected \(word), got \(view.selection.getSelectedText().debugDescription); row \(frame.targetRow): \(view.getTerminal().getLine(row: frame.targetRow)?.translateToString(trimRight: true) ?? "missing")")
             click(view, row: frame.targetRow)
             let selected = view.selection.getSelectedText()
@@ -54,7 +61,7 @@ enum TerminalSelectionCheck {
             view.feed(text: "\u{1b}[?1000h")
             click(view, row: frame.targetRow)
             try require(!view.selection.active, "\(frame.name): intercepted remote mouse click")
-            click(view, row: frame.targetRow, counts: [1], shift: true)
+            click(view, row: frame.targetRow, counts: tokenCounts, shift: true)
             try require(view.selection.getSelectedText() == word, "\(frame.name): Shift token selection failed")
             click(view, row: frame.targetRow, shift: true)
             try require(view.selection.getSelectedText() == frame.expected, "\(frame.name): Shift logical selection failed")
@@ -62,7 +69,7 @@ enum TerminalSelectionCheck {
             try require(NSPasteboard.general.string(forType: .string) == frame.expected, "\(frame.name): Shift clipboard mismatch")
             view.feed(text: "\u{1b}[?1000l")
             view.selection.selectNone()
-            click(view, row: frame.targetRow + 1, counts: [1])
+            click(view, row: frame.targetRow + 1, counts: tokenCounts)
             let wrappedWord = String(frame.expected.split(separator: " ")[1])
             try require(view.selection.getSelectedText() == wrappedWord, "\(frame.name): wrapped token split at visual edge")
             view.copy(view)
@@ -70,6 +77,7 @@ enum TerminalSelectionCheck {
             click(view, row: frame.targetRow + 1)
             try require(view.selection.getSelectedText() == frame.expected, "\(frame.name): logical row from middle failed")
             view.selection.selectNone()
+            if mode == .doubleClickWord { click(view, row: frame.targetRow) }
             click(view, row: frame.targetRow, holdLastPress: true)
             let height = view.getOptimalFrameSize().height / CGFloat(frame.rows)
             let point = view.convert(NSPoint(x: 5, y: view.frame.height - height * (CGFloat(frame.targetRow + 4) + 0.5)), to: nil)
@@ -85,13 +93,14 @@ enum TerminalSelectionCheck {
             view.copy(view)
             try require(NSPasteboard.general.string(forType: .string) == records, "\(frame.name): row drag clipboard differs")
             view.selection.selectNone()
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString("single sentinel", forType: .string)
             click(view, row: frame.targetRow, counts: [1])
-            try require(view.selection.getSelectedText() == word, "\(frame.name): single click missed token")
-            try require(NSPasteboard.general.string(forType: .string) == word, "\(frame.name): single-click clipboard mismatch")
+            try require(view.selection.getSelectedText() == (mode == .singleClickWord ? word : ""), "\(frame.name): single-click policy mismatch")
+            try require(NSPasteboard.general.string(forType: .string) == (mode == .singleClickWord ? word : "single sentinel"), "\(frame.name): single-click clipboard mismatch")
             view.selection.selectNone()
             click(view, row: frame.targetRow + 1, counts: [1])
-            try require(view.selection.getSelectedText() == wrappedWord, "\(frame.name): single click split repainted wrapped token")
-            try require(NSPasteboard.general.string(forType: .string) == wrappedWord, "\(frame.name): wrapped single-click clipboard mismatch")
+            try require(view.selection.getSelectedText() == (mode == .singleClickWord ? wrappedWord : ""), "\(frame.name): wrapped single-click policy mismatch")
+            try require(NSPasteboard.general.string(forType: .string) == (mode == .singleClickWord ? wrappedWord : "single sentinel"), "\(frame.name): wrapped single-click clipboard mismatch")
             try require(view.getTerminal().getBufferAsData() == before, "Row drag changed terminal cells")
             try require((0..<frame.rows).map { view.getTerminal().getLine(row: $0)?.isWrapped } == wrapFlags, "Selection changed native wrap flags")
             checked.append(frame.name)
@@ -99,6 +108,7 @@ enum TerminalSelectionCheck {
         try require(checked.count == 5, "Missing copy-mode paging/scroll stages")
         for text in ["hello     next", "hello     next   ", "abcdefghi中suffix", "https://host/中文/path"] {
             let native = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+            native.preferences = preferences
             native.resize(cols: 10, rows: 8)
             native.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[H" + text + "\r\nseparate")
             click(native, row: 0)
@@ -106,9 +116,10 @@ enum TerminalSelectionCheck {
             try require(native.selection.getSelectedText() == text, "Fallback broke native blank/wide wrap")
         }
         let hard = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        hard.preferences = preferences
         hard.resize(cols: 10, rows: 6)
         hard.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[Habcdefghij\r\nklmnopqrst")
-        click(hard, row: 0, counts: [1])
+        click(hard, row: 0, counts: tokenCounts)
         try require(hard.selection.getSelectedText() == "abcdefghij", "Native exact-width hard break merged tokens")
         click(hard, row: 0)
         try require(hard.selection.getSelectedText() == "abcdefghij", "Native exact-width hard break merged logical rows")
@@ -118,9 +129,10 @@ enum TerminalSelectionCheck {
         // A double-width glyph that cannot fit in the last column leaves a
         // one-cell gap. Repaint preserves the gap but sends no native wrap.
         let wideRepaint = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        wideRepaint.preferences = preferences
         wideRepaint.resize(cols: 10, rows: 6)
         wideRepaint.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[Habcdefghi\u{1b}[2;1H中suffix")
-        click(wideRepaint, row: 0, counts: [1])
+        click(wideRepaint, row: 0, counts: tokenCounts)
         try require(wideRepaint.selection.getSelectedText() == "abcdefghi中suffix", "Coordinate repaint split a wide-character edge gap")
         click(wideRepaint, row: 0)
         wideRepaint.copy(wideRepaint)
@@ -134,6 +146,7 @@ enum TerminalSelectionCheck {
             ("styled status", "abcdefghij", "STATUS", "\u{1b}[7m")
         ] {
             let isolated = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+            isolated.preferences = preferences
             isolated.resize(cols: 10, rows: 6)
             isolated.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[H" + top + "\u{1b}[2;1H" + style + bottom + "\u{1b}[0m")
             click(isolated, row: 0)
@@ -174,6 +187,6 @@ enum TerminalSelectionCheck {
         view.feed(text: "\u{1b}[2J\u{1b}[Hpre👩‍💻post suffix")
         view.selection.selectWhitespaceWord(at: Position(col: 0, row: 0), in: view.getTerminal().buffer)
         try require(view.selection.getSelectedText() == "pre👩‍💻post", "Split an emoji joiner/grapheme as whitespace")
-        print("PASS: actual tmux copy-mode \(checked.joined(separator: ", ")): token → logical row → clipboard, row-drag hard breaks; tab/Unicode/blank-glyph delimiters and emoji preservation")
+        print("PASS: actual tmux copy-mode [\(mode.rawValue)] \(checked.joined(separator: ", ")): token → logical row → clipboard, row-drag hard breaks; tab/Unicode/blank-glyph delimiters and emoji preservation")
     }
 }

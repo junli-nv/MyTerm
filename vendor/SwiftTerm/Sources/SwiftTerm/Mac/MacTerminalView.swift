@@ -2893,7 +2893,17 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     public var progressiveDoubleClickSelection = false
     /// Host opt-in: single click selects a whitespace token; double click selects a logical row.
     /// Mouse reporting, modified clicks, and actual drags retain their routes.
-    public var singleClickSelectsWhitespaceWord = false
+    public var singleClickSelectsWhitespaceWord = false {
+        didSet {
+            if oldValue != singleClickSelectsWhitespaceWord {
+                // A word selected under another policy must not count as the
+                // first double click in the newly selected policy.
+                expandTokenOnDoubleClick = false
+                resetClickProgressionOnNextPress = true
+            }
+        }
+    }
+    private var resetClickProgressionOnNextPress = false
     private var expandTokenOnDoubleClick = false
 
     open override func mouseDown(with event: NSEvent) {
@@ -2916,8 +2926,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
         switch event.clickCount {
         case 1:
-            expandTokenOnDoubleClick = progressiveDoubleClickSelection && selection.active && selection.selectionMode == .word
+            expandTokenOnDoubleClick = !resetClickProgressionOnNextPress && progressiveDoubleClickSelection && selection.active && selection.selectionMode == .word
                 && Position.compare(hit, selection.start) != .before && Position.compare(hit, selection.end) == .before
+            resetClickProgressionOnNextPress = false
             if selection.active && event.modifierFlags.contains(.shift) {
                 selection.shiftExtend(bufferPosition: hit)
             } else {
