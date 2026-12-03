@@ -3,7 +3,7 @@ import SwiftTerm
 import MyTermCore
 
 /// Complete press/motion/release sequences: single-click tokens coexist with
-/// double-click progression, character drags and remote mouse ownership.
+/// double-click logical rows, character drags and remote mouse ownership.
 enum TerminalSingleClickCheck {
     private final class RecordingTerminal: MouseTerminalView {
         var bytes: [UInt8] = []
@@ -59,9 +59,16 @@ enum TerminalSingleClickCheck {
             try require(view.selection.getSelectedText() == "alpha-beta", "Single click must select the whole whitespace token")
             try require(NSPasteboard.general.string(forType: .string) == "alpha-beta", "Single-click automatic copy failed")
             click(2, counts: [1, 2])
-            try require(view.selection.getSelectedText() == "alpha-beta", "Single click incorrectly armed double-click logical-row expansion")
+            try require(view.selection.getSelectedText() == text, "First double click must select the complete logical row")
+            try require(NSPasteboard.general.string(forType: .string) == text, "Double-click logical-row clipboard differs")
             click(2, counts: [1, 2])
-            try require(view.selection.getSelectedText() == text, "Repeated double click lost logical-row expansion")
+            try require(view.selection.getSelectedText() == text, "Repeated double click changed logical-row selection")
+            click(2, counts: [3, 4])
+            try require(view.selection.getSelectedText() == text, "Rapid quadruple click changed logical-row selection")
+            view.selection.selectNone()
+            click(13, counts: [1, 2])
+            try require(view.selection.getSelectedText() == text, "Fresh double click depended on a prior token selection")
+            try require(NSPasteboard.general.string(forType: .string) == text, "Fresh double-click clipboard differs")
             try drag(2, 7, expected: "pha-b")
             try drag(8, 3, expected: "ha-be")
             click(13)
@@ -74,6 +81,9 @@ enum TerminalSingleClickCheck {
             click(13)
             try require(view.selection.getSelectedText() == "next", "Disabled auto-copy disabled selection")
             try require(NSPasteboard.general.string(forType: .string) == "copy disabled", "Disabled auto-copy changed clipboard")
+            click(13, counts: [1, 2])
+            try require(view.selection.getSelectedText() == text, "Disabled auto-copy disabled logical-row selection")
+            try require(NSPasteboard.general.string(forType: .string) == "copy disabled", "Disabled double-click auto-copy changed clipboard")
             preferences.copyOnSelection = true
             view.bytes = []
             for mode in [1000, 1002, 1003] {
@@ -84,6 +94,9 @@ enum TerminalSingleClickCheck {
                 click(2, flags: .shift)
                 try require(view.selection.getSelectedText() == "alpha-beta", "Shift single click failed to select locally")
                 try require(NSPasteboard.general.string(forType: .string) == "alpha-beta", "Shift clipboard differs")
+                click(2, counts: [1, 2], flags: .shift)
+                try require(view.selection.getSelectedText() == text, "Shift double click failed to select a logical row locally")
+                try require(NSPasteboard.general.string(forType: .string) == text, "Shift logical-row clipboard differs")
                 view.feed(text: "\u{1b}[?\(mode)l")
                 view.bytes = []
             }
@@ -100,12 +113,15 @@ enum TerminalSingleClickCheck {
             click(5, row: 1)
             try require(view.selection.getSelectedText() == wrapped, "Single click split a wrapped token")
             try require(NSPasteboard.general.string(forType: .string) == wrapped, "Wrapped single-click clipboard differs")
+            click(5, row: 1, counts: [1, 2])
+            try require(view.selection.getSelectedText() == wrapped + " END", "First double click split a wrapped logical row")
+            try require(NSPasteboard.general.string(forType: .string) == wrapped + " END", "Wrapped double-click clipboard differs")
             try drag(38, 4, endRow: 1, expected: "ababab")
             view.feed(text: "\u{1b}[2J\u{1b}[Hleft\t右侧")
             click(9)
             try require(view.selection.getSelectedText() == "右侧", "Single click split a wide cell or crossed a tab delimiter")
             try require(view.bytes.isEmpty, "Local selection sent terminal input")
         }
-        print("PASS: single-click tokens and clipboard; double/repeated-double coexistence; press-anchored forward/reverse character drags; Shift, copy toggle, remote mouse ownership and Command links")
+        print("PASS: single-click tokens and clipboard; first-double logical rows and repeat/quad stability; press-anchored forward/reverse character drags; Shift, copy toggle, remote mouse ownership and Command links")
     }
 }

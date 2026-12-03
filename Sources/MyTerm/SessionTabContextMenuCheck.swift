@@ -11,6 +11,18 @@ enum SessionTabContextMenuCheck {
             if !value { throw ConfigurationError.invalid("Tab context menu: " + message) }
         }
         func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.08)); window.contentView?.layoutSubtreeIfNeeded() }
+        func focusFixtureWindow() throws {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            // Activation is asynchronous. This suite tests inactive tabs in an
+            // active window, so finish the focus transition before menu tracking.
+            let deadline = Date().addingTimeInterval(3)
+            while (!NSApp.isActive || !window.isKeyWindow) && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            try require(NSApp.isActive && window.isKeyWindow, "Fixture window did not become active and key before context click")
+            settle()
+        }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         func tabView(_ id: UUID) throws -> SessionTabNativeView {
             guard let view = descendants(window.contentView!).compactMap({ $0 as? SessionTabNativeView }).first(where: {
@@ -32,9 +44,7 @@ enum SessionTabContextMenuCheck {
         let targets = Array(workspace.sessions.prefix(2))
         try require(targets.count == 2, "Two tabs required")
         for target in targets + targets {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-            settle()
+            try focusFixtureWindow()
             let view = try tabView(target.id)
             let point = view.convert(NSPoint(x: min(50, view.bounds.width * 0.5), y: view.bounds.midY), to: nil)
             // Go through NSWindow directly, without an application monitor or
@@ -63,6 +73,7 @@ enum SessionTabContextMenuCheck {
                 liveTarget.scrollToVisible(liveTarget.bounds)
                 settle()
                 try require(liveTarget.visibleRect.contains(location), "Fixture context point is clipped after tab switch")
+                try focusFixtureWindow()
                 let contextPoint = liveTarget.convert(location, to: nil)
                 let pressTime = ProcessInfo.processInfo.systemUptime
                 var opened = false, ended = false, survivedRelease = false

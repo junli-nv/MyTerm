@@ -5,6 +5,12 @@
 
 These English summaries cover the archived release notes; they are not full translations. Each entry links to the original detailed record, which may be Chinese or bilingual. Historical defaults, limitations and validation results apply only to that release. See the [current user guide](README.en.md) for present behavior. Source tags and these records remain available after old release binaries are removed.
 
+<a id="version-3.4.12"></a>
+
+# MyTerm 3.4.12
+
+Select tokens with a single click and complete logical lines with the first double-click, preserving dragging, copying and mouse routing. [Release notes / 发布说明](packaging/RELEASE-NOTES-3.4.12.md)
+
 <a id="version-3.4.11"></a>
 
 # MyTerm 3.4.11

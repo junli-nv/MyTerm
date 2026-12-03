@@ -2891,10 +2891,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
     /// Double click selects a token; repeating it expands to the logical line.
     public var progressiveDoubleClickSelection = false
-    /// Host opt-in: a completed local single click selects a whitespace token.
+    /// Host opt-in: single click selects a whitespace token; double click selects a logical row.
     /// Mouse reporting, modified clicks, and actual drags retain their routes.
     public var singleClickSelectsWhitespaceWord = false
-    private var lastWordSelectionWasDoubleClick = false
     private var expandTokenOnDoubleClick = false
 
     open override func mouseDown(with event: NSEvent) {
@@ -2918,7 +2917,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         switch event.clickCount {
         case 1:
             expandTokenOnDoubleClick = progressiveDoubleClickSelection && selection.active && selection.selectionMode == .word
-                && (!singleClickSelectsWhitespaceWord || lastWordSelectionWasDoubleClick)
                 && Position.compare(hit, selection.start) != .before && Position.compare(hit, selection.end) == .before
             if selection.active && event.modifierFlags.contains(.shift) {
                 selection.shiftExtend(bufferPosition: hit)
@@ -2926,21 +2924,23 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
                 // Anchor at press time, before a first drag can skip cells or
                 // output can move the viewport. An empty click is cleared on release.
                 selection.startSelection(row: hit.row - terminal.displayBuffer.yDisp, col: hit.col)
-                lastWordSelectionWasDoubleClick = false
             }
         case 2:
             let displayBuffer = terminal.displayBuffer
-            if progressiveDoubleClickSelection {
+            if singleClickSelectsWhitespaceWord {
+                // Token-on-single hosts use the first double click for rows,
+                // independently of the previous selection or click location.
+                selection.select(row: hit.row, logicalLine: true)
+                expandTokenOnDoubleClick = false
+            } else if progressiveDoubleClickSelection {
                 if expandTokenOnDoubleClick {
                     selection.select(row: hit.row, logicalLine: true)
                 } else {
                     selection.selectWhitespaceWord(at: hit, in: displayBuffer)
                 }
-                lastWordSelectionWasDoubleClick = !expandTokenOnDoubleClick
                 expandTokenOnDoubleClick = false
             } else {
                 selection.selectWordOrExpression(at: Position(col: hit.col, row: hit.row), in: displayBuffer)
-                lastWordSelectionWasDoubleClick = true
             }
 
         default:
@@ -2951,7 +2951,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
                 break
             }
             selection.select(row: hit.row, logicalLine: progressiveDoubleClickSelection)
-            lastWordSelectionWasDoubleClick = false
         }
         setNeedsDisplay(bounds)
     }
@@ -2994,7 +2993,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
            event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
            !event.modifierFlags.contains(.shift) || !pointerPressSnapshot.selectionWasActive {
             selection.selectWhitespaceWord(at: hit, in: terminal.displayBuffer)
-            lastWordSelectionWasDoubleClick = false
             setNeedsDisplay(bounds)
             return
         }

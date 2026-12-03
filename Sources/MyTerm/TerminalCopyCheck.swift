@@ -38,13 +38,15 @@ enum TerminalCopyCheck {
             clicked.feed(text: (alternate ? "\u{1b}[?1049h" : "") + "\u{1b}[2J\u{1b}[H" + record + "\r\nNEXT LINE!")
             for row in 0...3 {
                 clicked.selection.selectNone()
-                doubleClick(clicked, screenRow: row)
-                try require(clicked.selection.getSelectedText() == ["hello", "world:", "abcdefghij", "END"][row], "First double click did not select whitespace token")
+                doubleClick(clicked, screenRow: row, counts: [1])
+                try require(clicked.selection.getSelectedText() == ["hello", "world:", "abcdefghij", "END"][row], "Single click did not select whitespace token")
                 doubleClick(clicked, screenRow: row)
                 try require(clicked.selection.getSelectedText() == record, "Double click missed wrapped logical line from row \(row)")
             }
+            doubleClick(clicked, screenRow: 4, counts: [1])
+            try require(clicked.selection.getSelectedText() == "NEXT", "Single click must restart token selection after logical rows")
             doubleClick(clicked, screenRow: 4)
-            try require(clicked.selection.getSelectedText() == "NEXT", "New token must restart progressive selection")
+            try require(clicked.selection.getSelectedText() == "NEXT LINE!", "First double click must select the new logical row")
             doubleClick(clicked, screenRow: 4, counts: [3, 4])
             try require(clicked.selection.getSelectedText() == "NEXT LINE!", "Double click crossed hard break or lost final column")
             // Mouse reporting retains ownership; Shift explicitly selects locally.
@@ -52,8 +54,8 @@ enum TerminalCopyCheck {
             clicked.selection.selectNone()
             doubleClick(clicked, screenRow: 1)
             try require(!clicked.selection.active, "Double click intercepted remote mouse input")
-            doubleClick(clicked, screenRow: 1, shift: true)
-            try require(clicked.selection.getSelectedText() == "world:", "Shift first double click missed token")
+            doubleClick(clicked, screenRow: 1, shift: true, counts: [1])
+            try require(clicked.selection.getSelectedText() == "world:", "Shift single click missed token")
             doubleClick(clicked, screenRow: 1, shift: true)
             try require(clicked.selection.getSelectedText() == record, "Shift double click did not select locally")
             clicked.feed(text: "\u{1b}[?1000l")
@@ -61,7 +63,7 @@ enum TerminalCopyCheck {
         clicked.feed(text: "\u{1b}[2J\u{1b}[Hhttps://host/a-b?q=中文/path\r\nseparate")
         for row in 0...2 {
             clicked.selection.selectNone()
-            doubleClick(clicked, screenRow: row)
+            doubleClick(clicked, screenRow: row, counts: [1])
             try require(clicked.selection.getSelectedText() == "https://host/a-b?q=中文/path", "Whitespace token split at punctuation, wide cell, or soft wrap")
         }
         clicked.feed(text: "\u{1b}[2J\u{1b}[H　token")
@@ -69,7 +71,7 @@ enum TerminalCopyCheck {
             clicked.selection.selectWhitespaceWord(at: Position(col: col, row: 0), in: clicked.getTerminal().buffer)
             try require(clicked.selection.getSelectedText() == "　", "Full-width whitespace boundary was split")
         }
-        print("PASS: progressive double clicks: whitespace tokens, punctuation, CJK, soft wraps, repeat/quad click and remote mouse routing")
+        print("PASS: single-click tokens and first-double logical rows: whitespace tokens, punctuation, CJK, soft wraps, repeat/quad click and remote mouse routing")
         let view = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         let streaming = MouseTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         streaming.resize(cols: 40, rows: 12)
@@ -150,9 +152,9 @@ enum TerminalCopyCheck {
             zoom.copy(zoom)
             try require((clipboard.string(forType: .string) ?? "").trimmingCharacters(in: .newlines) == paragraph + "\nsecond logical line", "Font zoom changed copied logical lines at \(size)")
             zoom.selection.selectNone()
-            doubleClick(zoom, screenRow: 1)
+            doubleClick(zoom, screenRow: 1, counts: [1])
             let token = zoom.selection.getSelectedText()
-            try require(!token.isEmpty && paragraph.contains(token) && token != paragraph, "Zoomed first double click failed")
+            try require(!token.isEmpty && paragraph.contains(token) && token != paragraph, "Zoomed single click failed")
             doubleClick(zoom, screenRow: 1)
             try require(zoom.selection.getSelectedText() == paragraph, "Double click after font zoom missed logical line at \(size)")
         }
