@@ -218,6 +218,8 @@ public class SelectionService: CustomDebugStringConvertible {
     {
         setSoftStart(row: row, col: col)
         selectingRows = false
+        selectingLogicalRows = false
+        whitespaceWordSelection = false
         selectionMode = .character
         wordSelectionAnchor = nil
         rowSelectionAnchor = nil
@@ -252,6 +254,8 @@ public class SelectionService: CustomDebugStringConvertible {
     {
         end = start
         selectingRows = false
+        selectingLogicalRows = false
+        whitespaceWordSelection = false
         selectionMode = .character
         wordSelectionAnchor = nil
         rowSelectionAnchor = nil

@@ -6,6 +6,7 @@ This is a coverage inventory, not a claim that every combination has passed. Che
 
 | Interaction / option | Automated evidence | Remaining boundary |
 | --- | --- | --- |
+| Single-click token on release; character drag from press, including after word/row selection | `TerminalSingleClickCheck`: exact clipboard, normal/alternate buffers, forward/reverse and cross-row drags, wrapped strings, tabs/CJK, Shift, mouse modes, copy toggle and Command links; `TerminalSelectionCheck` adds single clicks after real tmux repaint | Inactive-window activation and physical mouse/trackpad timing remain manual |
 | First double-click token, repeat double-click logical row, rapid quadruple click | `TerminalCopyCheck`: normal/alternate buffers, punctuation/URLs, CJK, each wrapped row | Physical click timing/device differences |
 | tmux copy-mode page up twice, page down, scroll up/down → first/repeat double-click → copy/row drag across records | `TerminalSelectionCheck` replays isolated real tmux output; asserts token, entire record, clipboard, screen-row copy and unchanged buffer | User tmux configuration, nested panes, tmux versions and physical keys/trackpad |
 | Native soft wraps (including blank/wide edges), coordinate-repainted wide edge gaps, hard breaks, stale wraps, exact-width hard lines | `TerminalCopyCheck`: exact clipboard and row-selection checks | Coordinate redraws cannot distinguish every exact-width hard break from a soft wrap |
