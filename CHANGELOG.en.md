@@ -5,6 +5,12 @@
 
 These English summaries cover the archived release notes; they are not full translations. Each entry links to the original detailed record, which may be Chinese or bilingual. Historical defaults, limitations and validation results apply only to that release. See the [current user guide](README.en.md) for present behavior. Source tags and these records remain available after old release binaries are removed.
 
+<a id="version-3.5.2"></a>
+
+# MyTerm 3.5.2
+
+Fix Codex cancellation output draining and blocked execution slots; add forced termination of the current job and real SSH cancellation regressions. [Release notes / 发布说明](packaging/RELEASE-NOTES-3.5.2.md)
+
 <a id="version-3.5.1"></a>
 
 # MyTerm 3.5.1

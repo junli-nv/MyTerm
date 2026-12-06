@@ -222,9 +222,9 @@ final class CodexBridge: ObservableObject {
             if deadline <= now || !allowed.contains(executionTargets[id] ?? id) || workspace?.sessions.contains(where: { $0.id == executionTargets[id] && $0.isRunning && $0.connectionContext?.controlPath == executionContexts[id] }) != true { revokeExecution(id) }
         }
     }
-    func cancelExecution(_ record: CodexExecutionRecord) {
+    func cancelExecution(_ record: CodexExecutionRecord, force: Bool = false) {
         if ["awaiting_approval", "queued"].contains(record.state) { record.state = "rejected" }
-        record.process?.cancel(); record.transfer?.cancel(); refreshExecutionLabels(); objectWillChange.send()
+        record.process?.cancel(force: force); record.transfer?.cancel(); refreshExecutionLabels(); objectWillChange.send()
     }
     func approveExecution(_ record: CodexExecutionRecord) {
         reconcileExecution()
@@ -309,7 +309,12 @@ final class CodexBridge: ObservableObject {
             return try deliverExecutionOutput(record, offset: 0)
         }
         guard let job = arguments["job_id"] as? String, let record = executionRecords.first(where: { $0.id.uuidString == job && $0.associationID == association && $0.transferRequest == nil }) else { throw ConfigurationError.invalid("Unknown execution job") }
-        if name == "cancel_command" { cancelExecution(record) }
+        if name == "cancel_command" {
+            guard arguments["force"] == nil || (arguments["force"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true else {
+                throw ConfigurationError.invalid("force must be a boolean")
+            }
+            cancelExecution(record, force: arguments["force"] as? Bool ?? false)
+        }
         let raw = arguments["offset"] as? NSNumber
         guard arguments["offset"] == nil || raw != nil else { throw ConfigurationError.invalid("Invalid output offset") }
         guard raw == nil || (CFGetTypeID(raw!) != CFBooleanGetTypeID() && raw!.doubleValue.rounded() == raw!.doubleValue && (0...CodexExecutionLimits.maximumOutputBytes).contains(raw!.intValue)) else { throw ConfigurationError.invalid("Invalid output offset") }

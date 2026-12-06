@@ -45,3 +45,5 @@ password_python = pathlib.Path(os.environ.get("MYTERM_PASSWORD_TEST_PYTHON", str
 if not password_python.is_file():
     raise SystemExit("Create .test-venv with scripts/requirements-password-test.txt, or set MYTERM_PASSWORD_TEST_PYTHON")
 subprocess.run([str(password_python), str(pathlib.Path(__file__).with_name("jump-password-probe-check.py")), str(app)], check=True)
+
+subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('codex-cancellation-check.py')), str(app)], check=True)

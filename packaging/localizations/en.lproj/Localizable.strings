@@ -1062,6 +1062,8 @@
 "命令执行中" = "Command in progress";
 
 "取消当前命令" = "Cancel Current Command";
+"强制结束当前命令" = "Force Stop Current Command";
+"命令已在本地取消；远端进程可能仍在运行。继续授权后可执行清理命令。" = "Command cancelled locally; remote processes may still be running. Re-authorize before running cleanup commands.";
 
 "仅作用于当前 Codex 标签；切回逐条确认不会中断已经开始的命令。继续授权沿用当前选择。" = "Applies to this Codex tab only. Switching to per-command approval does not interrupt commands already started. Renewal retains your selection.";
 

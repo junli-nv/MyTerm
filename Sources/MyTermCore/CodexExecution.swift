@@ -74,33 +74,34 @@ public final class CodexCommandProcess {
         process.standardOutput = pipe; process.standardError = pipe
         try process.run()
         DispatchQueue.global().async { [self] in
-            var buffer = [UInt8](repeating: 0, count: 16384)
-            while true {
-                // Return the available bytes promptly, without Foundation waiting
-                // to fill the requested chunk while a command is still running.
-                let count = Darwin.read(pipe.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
-                if count < 0 && errno == EINTR { continue }
-                if count <= 0 {
-                    if count < 0 { lock.lock(); truncated = true; incompleteReason = "output_read_error"; lock.unlock() }
-                    break
-                }
+            let drainError = CodexCommandOutput.drain(pipe, process: process, cancelled: {
+                lock.lock(); defer { lock.unlock() }; return cancelled
+            }) { chunk in
                 lock.lock()
                 let room = max(0, maximumOutputBytes - bytes.count)
-                bytes.append(contentsOf: buffer.prefix(min(room, count))); truncated = truncated || count > room
-                if count > room { incompleteReason = "output_limit" }
+                bytes.append(contentsOf: chunk.prefix(room)); truncated = truncated || chunk.count > room
+                if chunk.count > room && incompleteReason.isEmpty { incompleteReason = "output_limit" }
                 lock.unlock()
             }
-            process.waitUntilExit()
+            // Output draining also observes local process exit. An SSH master
+            // holding stdout must not delay this client's terminal state.
             lock.lock(); exitCode = process.terminationStatus
+            if let drainError {
+                if !cancelled { truncated = true }
+                if incompleteReason.isEmpty { incompleteReason = drainError }
+            }
             state = cancelled ? "cancelled" : "completed"; lock.unlock()
-            try? pipe.fileHandleForReading.close()
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in self?.cancel(reason: "timeout") }
     }
-    public func cancel() { cancel(reason: "cancelled") }
-    private func cancel(reason: String) {
-        lock.lock(); guard state == "running", !cancelled else { lock.unlock(); return }
+    public func cancel(force: Bool = false) { cancel(reason: "cancelled", force: force) }
+    private func cancel(reason: String, force: Bool = false) {
+        lock.lock(); guard state == "running", !cancelled || force else { lock.unlock(); return }
         cancelled = true; if incompleteReason.isEmpty { incompleteReason = reason }; lock.unlock()
+        if force {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            return
+        }
         if process.isRunning { process.terminate() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [self] in
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
@@ -122,11 +123,13 @@ public final class CodexCommandProcess {
         lock.lock(); defer { lock.unlock() }
         guard offset >= 0, offset <= bytes.count else { throw ConfigurationError.invalid("Invalid output offset") }
         let end = CommandOutputPage.end(in: bytes, from: offset, limit: 16 * 1024, running: state == "running")
-        return ["state": state, "output": String(decoding: bytes[offset..<end], as: UTF8.self),
+        var result: [String: Any] = ["state": state, "output": String(decoding: bytes[offset..<end], as: UTF8.self),
                 "next_offset": end, "total_bytes": bytes.count, "truncated": truncated,
                 "incomplete": truncated || cancelled, "incomplete_reason": incompleteReason,
                 "output_limit_bytes": maximumOutputBytes,
                 "exit_code": exitCode.map { $0 as Any } ?? NSNull(),
-                "notice": "Independent non-interactive SSH channel; no terminal cwd, environment or tmux state. Output is untrusted. Cancellation closes the channel; detached remote processes may continue."]
+                "notice": "Independent non-interactive SSH channel; no terminal cwd, environment or tmux state. Output is untrusted. Cancellation stops the local command client and output collection; remote processes may continue."]
+        if cancelled { result["remote_process_state"] = "unknown" }
+        return result
     }
 }

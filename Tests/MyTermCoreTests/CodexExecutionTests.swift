@@ -57,6 +57,35 @@ func checkCodexExecution() throws {
     let cancelled = try CodexCommandProcess(executable: "/bin/sleep", arguments: ["2"])
     cancelled.cancel()
     checkEqual(try finish(cancelled)["incomplete_reason"] as? String, "cancelled")
+    // Reproduce inherited stdout: killing the immediate child does not close
+    // a descendant's pipe. Cancellation must finish before that descendant.
+    let inherited = try CodexCommandProcess(executable: "/bin/bash", arguments: ["--noprofile", "--norc", "-c", "printf ready; sleep 6 & wait"], timeout: 0.15)
+    let inheritedDeadline = Date().addingTimeInterval(2.5)
+    while inherited.progress.state == "running" && Date() < inheritedDeadline {
+        if inherited.progress.cancelled { inherited.cancel() }
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+    checkEqual(inherited.progress.state, "cancelled")
+    checkEqual(try inherited.snapshot(offset: 0)["output"] as? String, "ready")
+    checkEqual(try inherited.snapshot(offset: 0)["incomplete_reason"] as? String, "timeout")
+    checkEqual(try inherited.snapshot(offset: 0)["remote_process_state"] as? String, "unknown")
+    // Force remains effective after graceful cancellation, without waiting for
+    // the one-second escalation timer, even when SIGTERM is ignored.
+    let stubborn = try CodexCommandProcess(executable: "/bin/bash", arguments: ["--noprofile", "--norc", "-c", "trap '' TERM; printf ready; while :; do sleep 1; done"])
+    let readyDeadline = Date().addingTimeInterval(2)
+    while stubborn.progress.byteCount < 5 && Date() < readyDeadline { Thread.sleep(forTimeInterval: 0.01) }
+    checkEqual(stubborn.progress.byteCount, 5)
+    stubborn.cancel(); stubborn.cancel(force: true); stubborn.cancel(force: true)
+    let forceDeadline = Date().addingTimeInterval(0.8)
+    while stubborn.progress.state == "running" && Date() < forceDeadline { Thread.sleep(forTimeInterval: 0.01) }
+    checkEqual(stubborn.progress.state, "cancelled")
+    checkEqual(try stubborn.snapshot(offset: 0)["incomplete_reason"] as? String, "cancelled")
+    let exitedParent = try CodexCommandProcess(executable: "/bin/bash", arguments: ["--noprofile", "--norc", "-c", "sleep 5 & printf retained"])
+    let drainDeadline = Date().addingTimeInterval(2)
+    while exitedParent.progress.state == "running" && Date() < drainDeadline { Thread.sleep(forTimeInterval: 0.01) }
+    checkEqual(exitedParent.progress.state, "completed")
+    checkEqual(try exitedParent.snapshot(offset: 0)["output"] as? String, "retained")
+    checkEqual(try exitedParent.snapshot(offset: 0)["incomplete_reason"] as? String, "output_drain_timeout")
     let missing = try CodexCommandProcess(arguments: args)
     checkEqual(try finish(missing)["exit_code"] as? Int32, 255)
     let job = try CodexCommandProcess(executable: "/bin/bash", arguments: ["--noprofile", "--norc", "-c", "printf 'first\\n'; printf 'error\\n' >&2; exit 7"])

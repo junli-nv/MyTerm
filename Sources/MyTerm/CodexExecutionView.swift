@@ -113,8 +113,15 @@ struct CodexInlineExecutionView: View {
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth: 240)
                     } else { Text(L10n.text("命令执行中")) }
                     Spacer()
-                    Button(L10n.text(active.transferRequest == nil ? "取消当前命令" : "取消当前传输")) { bridge.cancelExecution(active) }
+                    let force = active.process?.progress.cancelled == true
+                    Button(L10n.text(active.transferRequest != nil ? "取消当前传输" : force ? "强制结束当前命令" : "取消当前命令")) {
+                        bridge.cancelExecution(active, force: force)
+                    }
                 }
+            }
+            if let latest = records.last, latest.process?.progress.state == "cancelled" {
+                Text(L10n.text("命令已在本地取消；远端进程可能仍在运行。继续授权后可执行清理命令。"))
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }.font(.caption).controlSize(.small).padding(6).background(Color(nsColor: .controlBackgroundColor))
             .environment(\.locale, language.locale)

@@ -146,14 +146,16 @@ func checkCodexIntegration() throws {
                 let fixture: [String: Any] = ["command": "printf hello", "reason": "diagnosis", "session_id": "session",
                     "job_id": "job", "state": state, "output": "full output\n中文", "next_offset": 123,
                     "total_bytes": 456, "all_output_delivered": false, "incomplete": true,
-                    "incomplete_reason": "timeout", "truncated": true, "exit_code": 1,
+                    "incomplete_reason": "timeout", "truncated": true, "exit_code": 1, "remote_process_state": "unknown",
                     "execution_authorization": ["active": true, "approval_mode": "session_always_allow",
                         "guidance": "long explanation", "source": "MyTerm user interface", "timeout_seconds": 60]]
                 var args: [String: Any] = [:]
+                if tool == "cancel_command" { args["force"] = true }
                 if verbose { args["verbose"] = true }
                 let reply = CodexMCP.response(["jsonrpc": "2.0", "id": 3, "method": "tools/call",
                     "params": ["name": tool, "arguments": args]]) { _, forwarded in
                         checkEqual(forwarded["verbose"] == nil, true)
+                        if tool == "cancel_command" { checkEqual(forwarded["force"] as? Bool, true) }
                         return fixture
                     }
                 let result = reply?["result"] as! [String: Any]
@@ -164,7 +166,7 @@ func checkCodexIntegration() throws {
                 checkEqual(authorization["guidance"] as? String, verbose ? "long explanation" : nil)
                 checkEqual(authorization["approval_mode"] as? String, "session_always_allow")
                 for key in ["job_id", "state", "output", "next_offset", "total_bytes", "all_output_delivered",
-                            "incomplete", "incomplete_reason", "truncated", "exit_code"] {
+                            "incomplete", "incomplete_reason", "truncated", "exit_code", "remote_process_state"] {
                     checkEqual(NSDictionary(dictionary: [key: decoded[key]!]), NSDictionary(dictionary: [key: fixture[key]!]))
                 }
             }

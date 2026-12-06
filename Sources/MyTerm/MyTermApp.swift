@@ -13,6 +13,10 @@ struct MyTermApp {
             print(String(decoding: data, as: UTF8.self)); return
         }
         if CommandLine.arguments.contains("--myterm-mcp") { CodexMCP.run(); return }
+        if CommandLine.arguments.contains("--smoke-test"),
+           let index = CommandLine.arguments.firstIndex(of: "--codex-cancellation-check"), CommandLine.arguments.indices.contains(index + 1) {
+            CodexCancellationCheck.run(controlPath: CommandLine.arguments[index + 1]); return
+        }
         let environment = ProcessInfo.processInfo.environment
         if let path = environment["MYTERM_ASKPASS_SOCKET"], let token = environment["MYTERM_ASKPASS_TOKEN"] {
             do {
