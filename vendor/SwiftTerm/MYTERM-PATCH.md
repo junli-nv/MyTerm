@@ -44,3 +44,6 @@ The ANSI bright-bold mapping promotes only indices 0–7 for bold text. Explicit
 - The single-click-token host policy pairs its token gesture with direct logical-row selection on the first double click, independent of earlier ranges. Generic hosts retain progressive double-click behavior when this policy is off. 单击选词宿主策略配套首次双击直接选逻辑整行，不依赖之前选区；未启用该策略的宿主保留原有连续双击行为。
 
 - Changing the single-click-token host policy resets pending double-click progression at the next press while preserving the visible selection until a gesture changes it. This prevents a word selected in another policy from arming legacy row expansion. 更改单击选词宿主策略时重置下一次按下的连续双击状态，保留当前可见选区直至后续手势改变它，避免上一模式的词提前触发旧式整行扩展。
+
+- macOS CoreGraphics retains one bounded foreground viewport image during DECSET 2026, including platform-forced draw calls; coalesced frames reuse it, and commit/timeout/resize release it. It excludes caret subviews and the theme layer background. Metal checks the flag before acquiring a new frame. A default no-op `synchronizedOutputDidCommit` hook lets the host restore reading only after commit; terminal parsing and real history deletion remain unchanged.
+- macOS CoreGraphics 在 DECSET 2026 期间保留有限的视口前景图像，覆盖平台强制绘制；合并帧复用图像，提交／超时／resize 解除等待，不包含光标子视图或主题背景。Metal 在获取帧前检查同步标记。默认无动作的 `synchronizedOutputDidCommit` 钩子供宿主在提交后恢复阅读；不改变终端解析或真实历史清空。

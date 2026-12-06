@@ -763,6 +763,10 @@ extension TerminalView {
 
     public func synchronizedOutputChanged (source: Terminal, active: Bool)
     {
+        #if os(macOS)
+        updateSynchronizedOutputPresentation(active: active)
+        if !active { synchronizedOutputDidCommit(source: source) }
+        #endif
         if !active {
             updateScroller()
             queuePendingDisplay()

@@ -24,6 +24,16 @@ func checkTerminalDiagnostics() throws {
     let encoded = try JSONEncoder().encode(log.snapshot(now: now))
     let decoded = try JSONDecoder().decode(TerminalDiagnosticLog.Snapshot.self, from: encoded)
     checkEqual(decoded.entries.first?.event, .started)
+    var geometry = TerminalDiagnosticLog.State()
+    geometry.viewWidth = 900; geometry.viewHeight = 600
+    geometry.windowWidth = 960; geometry.windowHeight = 720; geometry.liveResize = false
+    let geometryData = try JSONEncoder().encode(geometry)
+    let roundTrip = try JSONDecoder().decode(TerminalDiagnosticLog.State.self, from: geometryData)
+    checkEqual(roundTrip.viewHeight, 600); checkEqual(roundTrip.windowHeight, 720); checkEqual(roundTrip.liveResize, false)
+    var older = try JSONSerialization.jsonObject(with: geometryData) as! [String: Any]
+    for name in ["viewWidth", "viewHeight", "windowWidth", "windowHeight", "liveResize"] { older.removeValue(forKey: name) }
+    let legacy = try JSONDecoder().decode(TerminalDiagnosticLog.State.self, from: JSONSerialization.data(withJSONObject: older))
+    checkEqual(legacy.viewHeight, nil); checkEqual(legacy.windowHeight, nil)
     let concurrent = TerminalDiagnosticLog(capacity: 10)
     concurrent.start()
     DispatchQueue.concurrentPerform(iterations: 1000) { _ in concurrent.record(.marker) }

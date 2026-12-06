@@ -77,52 +77,54 @@ struct CodexInlineExecutionView: View {
                 } label: { Image(systemName: "slider.horizontal.3") }
                     .help(L10n.text("执行设置"))
             }
-            if bridge.executionGrants[executionID] != nil && bridge.remainingExecutionCommands(executionID) == 0 {
-                Text(L10n.text("命令额度已用尽，请点击继续授权。")).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
-            if !bridge.executionAccessMessage(executionID).isEmpty {
-                Text(L10n.text(bridge.executionAccessMessage(executionID))).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
-            if let pending = records.last(where: { $0.state == "awaiting_approval" }) {
-                HStack(spacing: 8) {
-                    Label(L10n.text(pending.transferRequest == nil ? "命令待确认" : "文件传输待确认"), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange).fixedSize()
-                    Spacer(minLength: 0)
-                    Button(L10n.text("单次允许")) { bridge.approveExecution(pending) }.help(L10n.text(pending.transferRequest == nil ? "允许执行此命令" : "允许本次文件传输")).fixedSize()
-                    if pending.transferRequest == nil {
-                        Button(L10n.text("始终允许")) { bridge.setAlwaysAllowExecution(executionID, enabled: true) }.help(L10n.text("本会话始终允许")).fixedSize()
+            // Command lifecycle changes must not resize the PTY and make the TUI
+            // clear/replay its history. Keep one status row in every state.
+            HStack(spacing: 8) {
+                if let pending = records.last(where: { $0.state == "awaiting_approval" }) {
+                    HStack(spacing: 8) {
+                        Label(L10n.text(pending.transferRequest == nil ? "命令待确认" : "文件传输待确认"), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange).fixedSize()
+                        Text(pending.command).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Button(L10n.text("单次允许")) { bridge.approveExecution(pending) }.help(L10n.text(pending.transferRequest == nil ? "允许执行此命令" : "允许本次文件传输")).fixedSize()
+                        if pending.transferRequest == nil {
+                            Button(L10n.text("始终允许")) { bridge.setAlwaysAllowExecution(executionID, enabled: true) }.help(L10n.text("本会话始终允许")).fixedSize()
+                        }
+                        Button(L10n.text("拒绝")) { bridge.cancelExecution(pending) }.fixedSize()
                     }
-                    Button(L10n.text("拒绝")) { bridge.cancelExecution(pending) }.fixedSize()
-                }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(pending.label).fontWeight(.semibold)
-                        if !pending.reason.isEmpty { Text(pending.reason).fixedSize(horizontal: false, vertical: true) }
-                        Text(pending.command).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.scrollIndicators(.visible).frame(height: 80)
-            } else if records.contains(where: { $0.state == "queued" }) {
-                Text(L10n.text("操作已获准，等待同一 SSH 会话中的其他操作结束。")).foregroundStyle(.secondary)
-            }
-            if let active = records.first(where: { ["running", "queued"].contains($0.currentState) }) {
-                HStack {
-                    if let upload = active.transfer {
-                        let progress = upload.snapshot()
-                        Text(L10n.text("正在传输") + " \(progress["progress_bytes"] ?? 0)/\(progress["total_bytes"] ?? 0) B")
-                            .help(progress["current_file"] as? String ?? "")
-                        Text(progress["current_file"] as? String ?? "")
-                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 240)
-                    } else { Text(L10n.text("命令执行中")) }
-                    Spacer()
-                    let force = active.process?.progress.cancelled == true
-                    Button(L10n.text(active.transferRequest != nil ? "取消当前传输" : force ? "强制结束当前命令" : "取消当前命令")) {
-                        bridge.cancelExecution(active, force: force)
+                } else if let active = records.first(where: { ["running", "queued"].contains($0.currentState) }) {
+                    HStack {
+                        if let upload = active.transfer {
+                            let progress = upload.snapshot()
+                            Text(L10n.text("正在传输") + " \(progress["progress_bytes"] ?? 0)/\(progress["total_bytes"] ?? 0) B")
+                                .lineLimit(1)
+                                .help(progress["current_file"] as? String ?? "")
+                            Text(progress["current_file"] as? String ?? "")
+                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: 240)
+                        } else { Text(L10n.text(active.currentState == "queued" ? "操作已获准，等待同一 SSH 会话中的其他操作结束。" : "命令执行中")).lineLimit(1) }
+                        Spacer()
+                        let force = active.process?.progress.cancelled == true
+                        Button(L10n.text(active.transferRequest != nil ? "取消当前传输" : force ? "强制结束当前命令" : "取消当前命令")) {
+                            bridge.cancelExecution(active, force: force)
+                        }.fixedSize()
                     }
+                } else if !bridge.executionAccessMessage(executionID).isEmpty {
+                    Text(L10n.text(bridge.executionAccessMessage(executionID))).foregroundStyle(.orange).lineLimit(1)
+                        .help(L10n.text(bridge.executionAccessMessage(executionID)))
+                } else if bridge.executionGrants[executionID] != nil && bridge.remainingExecutionCommands(executionID) == 0 {
+                    Text(L10n.text("命令额度已用尽，请点击继续授权。")).foregroundStyle(.orange).lineLimit(1)
+                } else if let latest = records.last, latest.process?.progress.state == "cancelled" {
+                    Text(L10n.text("命令已在本地取消；远端进程可能仍在运行。继续授权后可执行清理命令。"))
+                        .foregroundStyle(.orange).lineLimit(1)
+                        .help(L10n.text("命令已在本地取消；远端进程可能仍在运行。继续授权后可执行清理命令。"))
+                } else if let latest = records.last {
+                    Text(latest.error.isEmpty ? latest.command : latest.error).foregroundStyle(.secondary).lineLimit(1)
+                        .help(latest.error.isEmpty ? latest.command : latest.error)
                 }
-            }
-            if let latest = records.last, latest.process?.progress.state == "cancelled" {
-                Text(L10n.text("命令已在本地取消；远端进程可能仍在运行。继续授权后可执行清理命令。"))
-                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
+                Spacer(minLength: 0)
+                if let latest = records.last {
+                    CodexExecutionDetailsButton(record: latest, title: L10n.text("查看详情")).frame(width: 76, height: 22)
+                }
+            }.frame(height: 24)
         }.font(.caption).controlSize(.small).padding(6).background(Color(nsColor: .controlBackgroundColor))
             .environment(\.locale, language.locale)
             .sheet(isPresented: $editor.presented) {

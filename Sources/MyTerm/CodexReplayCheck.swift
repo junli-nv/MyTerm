@@ -78,6 +78,27 @@ enum CodexReplayCheck {
         try require(oldLine == "REPLAY_933" && !view.scrollbackReplay.hasReadingImage, "Reading image survived restoration")
         feed(rows(1000..<1050))
         try require(view.getTerminal().buffer.yDisp == 930 && view.bytes.isEmpty, "New output moved history or sent remote navigation")
+        // The host may be asked to draw between PTY chunks. Do not release the
+        // reading image until a synchronized replay commits, including queued
+        // wheel movement whose destination has not been replayed yet.
+        view.scrollTo(row: 100)
+        feed("\u{1b}[?2026h" + clear + rows(0..<300))
+        view.scrollHistory(lines: -400)
+        try require(view.scrollbackReplay.isHolding, "Partial synchronized replay released the reading image")
+        feed("\u{1b}[?2026l")
+        try require(view.scrollbackReplay.isHolding, "Committed partial replay clamped a pending wheel destination")
+        feed("\u{1b}[?2026h" + rows(300..<1050) + "\u{1b}[?2026l")
+        try require(!view.scrollbackReplay.isHolding && view.getTerminal().buffer.yDisp == 500 &&
+                    view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true) == "REPLAY_500",
+                    "Committed replay lost accumulated wheel intent or restored wrong text")
+        view.scrollTo(row: 100)
+        feed("\u{1b}[?2026h" + clear + rows(0..<200))
+        view.scrollHistory(lines: -10000)
+        try require(view.scrollbackReplay.isHolding, "Bottom intent bypassed the synchronized frame boundary")
+        feed(rows(200..<1100) + "\u{1b}[?2026l")
+        try require(!view.scrollbackReplay.isHolding && view.scrollPosition == 1, "Bottom intent did not follow the new committed end")
+        // Restore the prior fixture for the existing consolidation assertions.
+        view.scrollTo(row: 100); feed(clear); feed(rows(0..<1050)); view.scrollTo(row: 930)
         // Consolidation can remove earlier rendered lines. Restore content,
         // rather than blindly reusing the old numerical viewport row.
         feed(clear); feed(rows(7..<1050))

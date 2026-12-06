@@ -20,6 +20,27 @@ final class WindowControlsCheck {
     static func run(window: NSWindow, workspace: Workspace) {
         let check = WindowControlsCheck(window: window, workspace: workspace)
         do {
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--codex-bridge-only") {
+                try CodexBridgeCheck.run()
+                workspace.stopAll(); NSApp.terminate(nil)
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test"),
+               let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--codex-display-fixture"), ProcessInfo.processInfo.arguments.indices.contains(index + 1) {
+                try CodexDisplayCheck.capturedCLI(path: ProcessInfo.processInfo.arguments[index + 1])
+                workspace.stopAll(); NSApp.terminate(nil)
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--codex-geometry-only") {
+                try CodexDisplayCheck.geometry()
+                workspace.stopAll(); NSApp.terminate(nil)
+                return
+            }
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--codex-frame-only") {
+                try CodexDisplayCheck.synchronizedFrames()
+                workspace.stopAll(); NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--tab-context-only") {
                 workspace.newLocal()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.15))
@@ -49,6 +70,8 @@ final class WindowControlsCheck {
             try TerminalPasteCheck.run()
             try TerminalScrollCheck.run()
             try CodexReplayCheck.run()
+            try CodexDisplayCheck.geometry()
+            try CodexDisplayCheck.synchronizedFrames()
             try TerminalSearchCheck.run()
             try TabAppearanceCheck.run()
             try TerminalDiagnosticsCheck.run(workspace: workspace)

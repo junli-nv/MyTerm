@@ -5,6 +5,12 @@
 
 These English summaries cover the archived release notes; they are not full translations. Each entry links to the original detailed record, which may be Chinese or bilingual. Historical defaults, limitations and validation results apply only to that release. See the [current user guide](README.en.md) for present behavior. Source tags and these records remain available after old release binaries are removed.
 
+<a id="version-3.5.3"></a>
+
+# MyTerm 3.5.3
+
+Stabilize Codex execution-bar geometry, protect complete synchronized frames and add real CLI replay regressions; retain existing SSH, transfer and selection regressions. [Release notes / 发布说明](packaging/RELEASE-NOTES-3.5.3.md)
+
 <a id="version-3.5.2"></a>
 
 # MyTerm 3.5.2

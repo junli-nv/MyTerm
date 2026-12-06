@@ -71,6 +71,8 @@ final class CodexScrollbackReplay {
         guard let view, var saved = anchor else { return }
         let terminal = view.getTerminal(), maximum = terminal.scrollbackRowCount
         guard !terminal.isDisplayBufferAlternate, terminal.cols == saved.columns, terminal.rows == saved.rows else { cancel(); return }
+        guard !terminal.synchronizedOutputActive else { return }
+        if saved.desired == saved.maximum { finish(row: maximum); return }
         if !saved.signature.isEmpty {
             let start = max(0, saved.scanned - saved.signature.count + 1)
             if start <= maximum {
@@ -85,7 +87,8 @@ final class CodexScrollbackReplay {
         }
         anchor = saved
         if let match = saved.bestMatch, abs(match - saved.row) <= saved.rows || maximum >= saved.maximum {
-            finish(row: match + saved.desired - saved.row)
+            let destination = max(0, match + saved.desired - saved.row)
+            if destination <= maximum { finish(row: destination) }
         } else if saved.signature.isEmpty, maximum >= saved.desired {
             finish(row: saved.desired)
         }
@@ -96,7 +99,7 @@ final class CodexScrollbackReplay {
         guard var saved = anchor else { return false }
         saved.desired = max(0, min(saved.maximum, saved.desired - lines))
         anchor = saved
-        if saved.desired == saved.maximum { finish(row: view?.getTerminal().scrollbackRowCount ?? 0) }
+        if saved.desired == saved.maximum, view?.getTerminal().synchronizedOutputActive != true { finish(row: view?.getTerminal().scrollbackRowCount ?? 0) }
         else { receivedOutput() }
         return true
     }

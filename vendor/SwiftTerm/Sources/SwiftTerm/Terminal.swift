@@ -6823,9 +6823,9 @@ open class Terminal {
         // This should call the viewport sync-scroll-area
     }
 
-    // Mirrors ghostty: flip a flag and arm a safety timer. The view layer pauses
-    // rendering while the flag is set (see updateDisplay's early-return). The
-    // live buffer is mutated normally; no snapshot is taken.
+    // Flip a flag and arm a safety timer. Renderers preserve a completed visible
+    // surface while this is set, including platform-forced draws. Parsing keeps
+    // mutating the live buffer; no complete scrollback buffer is copied here.
     private func beginSynchronizedOutput ()
     {
         let wasActive = synchronizedOutputActive

@@ -10,6 +10,10 @@ class MouseTerminalView: LocalProcessTerminalView {
         if !scrollbackReplay.draw(in: bounds) { super.draw(dirtyRect) }
     }
     override func willClearScrollback(source: SwiftTerm.Terminal) { scrollbackReplay.begin() }
+    override func synchronizedOutputDidCommit(source: SwiftTerm.Terminal) {
+        super.synchronizedOutputDidCommit(source: source)
+        scrollbackReplay.receivedOutput()
+    }
     override func bufferActivated(source: SwiftTerm.Terminal) {
         scrollbackReplay.cancel()
         super.bufferActivated(source: source)

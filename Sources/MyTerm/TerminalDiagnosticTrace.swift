@@ -21,6 +21,10 @@ final class TerminalDiagnosticTrace {
         state.historyClears = terminal.scrollbackClearCount
         state.synchronizedOutput = terminal.synchronizedOutputActive
         state.replayHolding = view.scrollbackReplay.isHolding
+        state.viewWidth = Double(view.bounds.width); state.viewHeight = Double(view.bounds.height)
+        state.windowWidth = view.window.map { Double($0.frame.width) }
+        state.windowHeight = view.window.map { Double($0.frame.height) }
+        state.liveResize = view.inLiveResize
         return state
     }
     func scroll(_ event: NSEvent, previousRow: Int, view: MouseTerminalView) {
@@ -60,6 +64,7 @@ final class TerminalDiagnosticTrace {
         let now = ProcessInfo.processInfo.systemUptime
         let state = Self.state(view)
         let changed = lastOutputState.map { $0.historyClears != state.historyClears || $0.alternate != state.alternate
+            || $0.rows != state.rows || $0.columns != state.columns || $0.viewHeight != state.viewHeight
             || (state.historyRows ?? 0) < ($0.historyRows ?? 0) || state.viewportRow < $0.viewportRow } ?? true
         guard changed || now - lastOutput >= 0.25 else { return }
         lastOutput = now

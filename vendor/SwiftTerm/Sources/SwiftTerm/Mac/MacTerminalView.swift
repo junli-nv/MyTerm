@@ -1252,16 +1252,27 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         NSGraphicsContext.current?.cgContext
     }
     
+    lazy var synchronizedPresentation = SynchronizedOutputPresentation(view: self)
+
+    func updateSynchronizedOutputPresentation(active: Bool) {
+        if !useMetalRenderer { synchronizedPresentation.setActive(active) }
+    }
+
+    /// A host may restore a reading anchor only after the complete frame exists.
+    open func synchronizedOutputDidCommit(source: Terminal) {}
+
     override open func draw (_ dirtyRect: NSRect) {
 #if canImport(MetalKit)
         if metalView != nil {
             return
         }
 #endif
+        if synchronizedPresentation.draw(in: bounds) { return }
         guard let currentContext = getCurrentGraphicsContext() else {
             return
         }
         drawTerminalContents (dirtyRect: dirtyRect, context: currentContext, bufferOffset: terminal.displayBuffer.yDisp)
+        synchronizedPresentation.didDraw()
     }
     
     public override func cursorUpdate(with event: NSEvent)

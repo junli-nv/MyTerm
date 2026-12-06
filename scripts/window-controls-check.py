@@ -47,3 +47,5 @@ if not password_python.is_file():
 subprocess.run([str(password_python), str(pathlib.Path(__file__).with_name("jump-password-probe-check.py")), str(app)], check=True)
 
 subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('codex-cancellation-check.py')), str(app)], check=True)
+
+subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('codex-resume-check.py')), str(app), '--display-check'], check=True)

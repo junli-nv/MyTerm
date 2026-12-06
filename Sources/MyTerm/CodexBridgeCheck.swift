@@ -378,7 +378,21 @@ enum CodexBridgeCheck {
                         try require(!visibleLabels.contains(key), "Inline button retained Chinese: \(key)")
                     }
                 }
-                try require(descendants(inline).contains(where: { $0 is NSScrollView }), "Inline approval missing scrollable command")
+                guard let details = descendants(inline).compactMap({ $0 as? NSButton }).first(where: { $0.identifier?.rawValue == "codex.execution.details" }) else {
+                    throw ConfigurationError.invalid("Inline approval missing command details button")
+                }
+                try require(details.title == L10n.text("查看详情"), "Stale command details translation")
+                details.performClick(nil)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                let presented = NSApp.windows.filter(\.isVisible).compactMap(\.contentView).flatMap(descendants)
+                guard let script = presented.compactMap({ $0 as? NSTextView }).first(where: { $0.identifier?.rawValue == "codex.execution.command-script" }),
+                      let scroller = script.enclosingScrollView else { throw ConfigurationError.invalid("Command details did not open a scrollable full script") }
+                try require(script.string == multilineCommand && !script.isEditable && script.isSelectable && scroller.hasVerticalScroller,
+                            "Command details changed the approved script or lost selectable scrolling")
+                try require(scroller.window?.frame.contains(scroller.convert(scroller.bounds, to: nil).offsetBy(dx: scroller.window!.frame.minX, dy: scroller.window!.frame.minY)) == true,
+                            "Command details scrollbar was clipped")
+                details.performClick(nil)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
                 try require(inline.fittingSize.width <= 801 && inline.fittingSize.height <= 180, "Inline controls wrapped or exceeded compact height: \(inline.fittingSize) bounds=\(inline.bounds)")
                 try require(record.state == "awaiting_approval" && record.process == nil, "Displaying inline approval executed command")
             }
