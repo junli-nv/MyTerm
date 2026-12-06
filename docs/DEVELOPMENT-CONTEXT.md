@@ -256,3 +256,5 @@ macOS 视图增加宿主选择启用的单击路径，位于链接／鼠标路�
 本次最终本地验证：Debug 全量 10/10、已安装路径 Release 全量 10/10（均含 X11）通过；Release 核心 39 项、打包 Debug／Release、实际 DMG 副本和安装版的共用窗口／取消／MCP／冒烟检查通过。已从验证后的 DMG 安装并重新打开 3.5.2（214），安装／发布／dist 应用内容一致，ZIP／DMG 校验和通过。日志、基线失败、源码哈希及运行路径记录保存在 `dist/validation/3.5.2/`；本地仅保留当前安装包。代码未提交或推送，GitHub Release 未改动；上述现场验收边界继续保留。
 
 用户随后明确要求推送并创建新的 Release。本次授权发布 3.5.2，使用上述已验证的 ZIP／DMG／校验和；核对远端提交与标签、下载校验发布附件，保留全部已有 GitHub Release、附件、源码标签和历史说明。不重新构建或替换已验证的安装版。
+
+3.5.2 已发布为最新正式 [GitHub Release](https://github.com/junli-nv/MyTerm/releases/tag/v3.5.2)，源码标签指向 `d647873`。已下载全部三个附件并核对与已验证的本地产物一致，现有五个 Release 及其附件均保留。发布过程未重新构建或安装应用；发布核验记录在 `dist/validation/3.5.2/publication.json`。
