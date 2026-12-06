@@ -4,6 +4,7 @@ import MyTermCore
 enum SettingsTabsCheck {
     static func run() throws {
         try CodexBridgeCheck.run()
+        try CodexConversationChooserCheck.run()
         try HistorySettingsCheck.run()
         try CredentialSettingsCheck.run()
         try SSHKeySettingsCheck.run()

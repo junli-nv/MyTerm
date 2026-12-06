@@ -3,20 +3,23 @@
 No model request, terminal history read, credential output or config write.
 """
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 app = pathlib.Path(sys.argv[1]).resolve()
 binary = app / "Contents/MacOS/MyTerm"
-codex = shutil.which("codex")
+codex = shutil.which(os.environ.get("MYTERM_TEST_CODEX", "codex"))
 if not codex:
     raise SystemExit("Codex CLI is required for the release MCP launch check")
 with tempfile.TemporaryDirectory(prefix="myterm-codex-launch-") as directory:
-    resumed = json.loads(subprocess.check_output([str(binary), "--smoke-test", "--codex-launch-arguments", str(binary), "--codex-scoped-check", "--codex-resume"], text=True))
-    assert resumed[-2:] == ["resume", "--all"], "Resume must open the picker without an accidental positional prompt"
+    thread = str(uuid.uuid4())
+    resumed = json.loads(subprocess.check_output([str(binary), "--smoke-test", "--codex-launch-arguments", str(binary), "--codex-scoped-check", "--codex-thread-id", thread, "--codex-project-directory", directory], text=True))
+    assert resumed[-2:] == ["resume", thread] and "--all" not in resumed, "Resume must use the selected thread without the removed legacy picker"
     subprocess.run([codex, *resumed, "--help"], stdout=subprocess.DEVNULL, check=True, timeout=15)
     alias = pathlib.Path(directory) / 'My Term "quoted" 中文' / "MyTerm"
     alias.parent.mkdir()

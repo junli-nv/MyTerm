@@ -18,9 +18,10 @@ import termios
 import threading
 import time
 import uuid
+from codex_fixture_cleanup import stop_fixture
 
 checks = pathlib.Path(sys.argv[1]).resolve()
-codex = shutil.which("codex")
+codex = shutil.which(os.environ.get("MYTERM_TEST_CODEX", "codex"))
 assert codex, "Codex CLI required for cluster integration check"
 requests = []
 class Provider(http.server.BaseHTTPRequestHandler):
@@ -66,10 +67,7 @@ with tempfile.TemporaryDirectory(prefix="myterm-cluster-check-") as temporary:
             assert thread in text or 'fixture-model' in text, text[-3000:]
             assert not requests, requests
         finally:
-            if process is not None and process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try: process.wait(timeout=5)
-                except subprocess.TimeoutExpired: os.killpg(process.pid, signal.SIGKILL); process.wait(timeout=5)
+            stop_fixture(process)
             if slave >= 0: os.close(slave)
             os.close(master)
     finally:

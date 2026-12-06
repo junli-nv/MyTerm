@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--logs", type=Path)
     parser.add_argument("--x11", action="store_true", help="Require running XQuartz and test real forwarded windows")
     parser.add_argument("--keep-going", action="store_true", help="Continue independent suites after failures; retain a failing exit status")
-    parser.add_argument("--codex", default="/opt/homebrew/bin/codex", help="Explicit Codex executable for proxy validation, matching the app default")
+    parser.add_argument("--codex", default="/opt/homebrew/bin/codex", help="Codex executable for all CLI integration checks, matching the app default")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     app = args.app.resolve()
@@ -61,7 +61,7 @@ def main():
     subprocess.run([str(password_python), "-c", "import paramiko"], check=True)
     logs = args.logs.resolve() if args.logs else Path(tempfile.mkdtemp(prefix="myterm-check-all-"))
     logs.mkdir(parents=True, exist_ok=True)
-    environment = dict(os.environ, MYTERM_TEST_APP=str(app), MYTERM_TEST_CONFIGURATION=args.configuration,
+    environment = dict(os.environ, MYTERM_TEST_CODEX=codex, MYTERM_TEST_APP=str(app), MYTERM_TEST_CONFIGURATION=args.configuration,
                        MYTERM_TMUX_CHECK="1", MYTERM_TRZSZ_CHECK="1", PYTHONUNBUFFERED="1",
                        MYTERM_PASSWORD_TEST_PYTHON=str(password_python))
     metadata = plistlib.loads((app / "Contents/Info.plist").read_bytes())

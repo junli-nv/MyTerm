@@ -28,6 +28,7 @@ This file contains matching English and Chinese instructions. Both describe the 
 
 ### UI verification
 
+- Before implementing any UI change, show a visual prototype covering layout, visible actions, navigation and the complete affected workflow, and wait for the user's explicit confirmation. Do not treat broad session authorization or approval of an earlier design as approval of a new UI proposal. Use lightweight prototype checks first; run the required application regression/package/install workflow after the approved implementation is ready. Prototype/documentation-only work does not require an app rebuild or replacement.
 - For settings/localization changes, test the entire settings window: repeatedly switch Chinese/English, retain the selected page, and click all seven visible sidebar categories. Keep explicit vertical navigation; do not reintroduce an adaptive overflow menu.
 - Configuration forms must scroll at their minimum window size, with long labels wrapping. Keep the SSH editor resizable, with maximize/restore and a visible vertical scrollbar. Check expanded jump, proxy and forwarding sections in Chinese/English in Debug, Release and the installed app.
 - For asynchronous session state, test the initial/loading state as well as the settled state. Keep SFTP controls accessible without the bottom status bar and preserve tab-strip geometry when switching SSH/local tabs.
@@ -68,6 +69,7 @@ This file contains matching English and Chinese instructions. Both describe the 
 
 ### 界面验证
 
+- 任何界面改动都须先展示可视原型，覆盖布局、可见操作入口、导航及受影响的完整流程，等待用户明确确认后再实现。不能把本会话的广泛授权或对旧方案的同意视为新界面方案已获确认。先做轻量原型检查，已确认的实现完成后再执行规定的应用回归／打包／安装流程；仅原型或文档改动无需重建或替换应用。
 - 设置或本地化修改须验证整个设置窗口：反复切换中英文，保持当前页面，点击全部七个可见侧栏分类。保持固定纵向导航，不引入自适应溢出菜单。
 - 配置表单在最小尺寸可滚动，长文字换行。SSH 编辑器保持可缩放、可最大化/还原，并显示垂直滚动栏；在 Debug、Release 和安装版验证中英文展开的跳板、代理及端口转发区域。
 - 涉及异步会话状态时，验证初始/加载状态与完成状态。SFTP 入口不得依赖底栏，切换 SSH/本地标签保持标签栏布局稳定。

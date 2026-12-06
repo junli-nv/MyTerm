@@ -263,10 +263,8 @@ enum CodexBridgeCheck {
             window.contentView = NSHostingView(rootView: CodexSessionChooser(workspace: workspace, bridge: bridge, selection: defaultSelection))
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             let defaultCatalog = try CodexClusterCatalog.load(from: workspace.credentialStore.directory.deletingLastPathComponent().appendingPathComponent("codex-clusters.json"))
-            try require(defaultCatalog.clusters.contains { $0.id == defaultSelection.clusterID && $0.name == "Default" }, "Chooser did not provide a persisted default project")
+            try require(defaultSelection.clusterID == nil && defaultCatalog.clusters == clusterCatalog.clusters, "Chooser required or created a default folder")
             try require(!defaultSelection.resume, "Default project unexpectedly resumed an old conversation")
-            chooserSelection.clusterID = fixtureCluster.id
-            chooserSelection.conversationID = fixtureThread
             let chooser = NSHostingView(rootView: CodexSessionChooser(workspace: workspace, bridge: bridge, selection: chooserSelection))
             window.contentView = chooser
             window.setContentSize(NSSize(width: 640, height: 480))
@@ -282,8 +280,9 @@ enum CodexBridgeCheck {
             try snapshotChooser(chooser, name: "codex-chooser-switched-from-" + locale.rawValue)
             language.selection = locale
             chooserSelection.execute = true
-            chooserSelection.resume = true
-            chooserSelection.legacyPicker = false
+            chooserSelection.selectConversation(fixtureThread)
+            chooserSelection.allConversations = true
+            chooserSelection.executionExpanded = true
             chooserSelection.includeHistory = true // Exercise the longest form, including optional history limits.
             RunLoop.main.run(until: Date().addingTimeInterval(0.2)); chooser.layoutSubtreeIfNeeded()
             guard let chooserScroll = descendants(chooser).compactMap({ $0 as? NSScrollView }).first, let chooserDoc = chooserScroll.documentView else { throw ConfigurationError.invalid("Session chooser missing scrollable list") }
@@ -297,7 +296,7 @@ enum CodexBridgeCheck {
                 try require(actions.cancelButton.keyEquivalent == "\u{1b}" && actions.launchButton.keyEquivalent == "\r", "Dialog keyboard shortcuts lost")
                 chooserSelection.selected = session.id
                 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-                try require(actions.launchButton.isEnabled, "Selecting SSH did not enable launch")
+                try require(actions.launchButton.isEnabled, "Explicit SSH and conversation selection did not enable launch")
                 var cancelled = false, launched = false
                 let originalCancel = actions.onCancel, originalLaunch = actions.onLaunch
                 actions.onCancel = { cancelled = true }; actions.onLaunch = { launched = true }
@@ -313,7 +312,7 @@ enum CodexBridgeCheck {
                     try require(chooser.bounds.contains(frame) && frame.width > 20 && frame.height > 15,
                                 "Chooser footer button clipped: " + id)
                     try require(button.enclosingScrollView == nil, "Chooser action scrolls with form")
-                    try require(button.title == L10n.text(id.hasSuffix("cancel") ? "取消" : "确认并启动"), "Stale chooser action translation")
+                    try require(button.title == L10n.text(id.hasSuffix("cancel") ? "取消" : "继续对话"), "Stale chooser action translation")
                 }
                 try snapshotChooser(chooser, name: "codex-chooser-expanded-" + locale.rawValue + "-" + String(Int(size.width)))
             }
@@ -550,10 +549,12 @@ enum CodexBridgeCheck {
         try require(workspace.selected?.codexTargetSessionID == session.id, "Codex launch lost selected SSH target")
         let reconnected = TerminalSession(label: "Reconnected SSH", executable: "/bin/bash", arguments: [], server: session.server)
         workspace.sessions.append(reconnected)
-        bridge.launch(sessionID: reconnected.id, checkSavedLogin: false, resume: true)
+        let resumedThread = UUID().uuidString
+        let resumedConversation = CodexConversationLaunch(threadID: resumedThread, directory: root.path, label: "Codex · Restored", isNew: false)
+        bridge.launch(sessionID: reconnected.id, checkSavedLogin: false, conversation: resumedConversation)
         guard let resumedTab = workspace.selected else { throw ConfigurationError.invalid("Resume tab missing") }
         let association = bridge.executionID(for: reconnected.id, tab: resumedTab.id)
-        try require(Array(resumedTab.arguments.suffix(2)) == ["resume", "--all"], "Resume lost native picker or supplied stale prompt")
+        try require(Array(resumedTab.arguments.suffix(2)) == ["resume", resumedThread] && !resumedTab.arguments.contains("--all"), "Resume lost explicit thread identity or reopened the removed picker")
         let rebound = try bridge.read("list_sessions", arguments: [:], client: association.uuidString)
         let targets = rebound["sessions"] as? [[String: Any]] ?? []
         try require(targets.count == 1 && targets.first?["id"] as? String == reconnected.id.uuidString, "Resume exposed the old SSH binding")
@@ -572,18 +573,18 @@ enum CodexBridgeCheck {
         let clusterThread = UUID().uuidString
         let clusterLaunch = CodexConversationLaunch(threadID: clusterThread, directory: root.path,
             label: "Codex · Cluster · Operations", isNew: true)
-        bridge.launch(sessionID: reconnected.id, checkSavedLogin: false, resume: true, conversation: clusterLaunch)
+        bridge.launch(sessionID: reconnected.id, checkSavedLogin: false, conversation: clusterLaunch)
         guard let clusterTab = workspace.selected else { throw ConfigurationError.invalid("Cluster launch missing") }
         try require(clusterTab.codexThreadID == clusterThread && clusterTab.label == clusterLaunch.label && clusterTab.directory == root.path,
                     "Cluster label, identity or project directory lost")
         try require(clusterTab.arguments.contains(clusterThread) && clusterTab.arguments.last?.contains(reconnected.id.uuidString) == true,
                     "New named thread did not receive fresh SSH bootstrap")
         let tabCount = workspace.sessions.count
-        bridge.launch(sessionID: session.id, checkSavedLogin: false, resume: true, conversation: clusterLaunch)
+        bridge.launch(sessionID: session.id, checkSavedLogin: false, conversation: clusterLaunch)
         try require(workspace.sessions.count == tabCount && bridge.message.contains("另一个标签"), "Same conversation opened with two SSH bindings")
         workspace.close(clusterTab)
         let continued = CodexConversationLaunch(threadID: clusterThread, directory: root.path, label: clusterLaunch.label, isNew: false)
-        bridge.launch(sessionID: session.id, checkSavedLogin: false, resume: true, conversation: continued)
+        bridge.launch(sessionID: session.id, checkSavedLogin: false, conversation: continued)
         guard let continuedTab = workspace.selected else { throw ConfigurationError.invalid("Cluster resume missing") }
         try require(Array(continuedTab.arguments.suffix(2)) == ["resume", clusterThread], "Cluster resume replayed initial prompt")
         let currentAssociation = bridge.executionID(for: session.id, tab: continuedTab.id)
@@ -616,7 +617,7 @@ enum CodexBridgeCheck {
         cancelledModel.prepare(clusterID: cancelledCluster, conversationID: nil, title: "Must not start", serverID: nil, bridge: bridge) { _ in cancelledOpened = true }
         try require(!cancelledModel.busy && !cancelledOpened && cancelledModel.catalog.conversations.isEmpty, "Cancelled preparation launched a thread")
         print("PASS: named cluster launch/resume, fresh SSH binding, duplicate-tab rejection and cancelled preparation")
-        print("PASS: resume native picker, fresh SSH UUID and context, old UUID rejection, read-only grant and association cleanup")
+        print("PASS: explicit thread resume without legacy picker, fresh SSH UUID and context, old UUID rejection, read-only grant and association cleanup")
         bridge.allowed.remove(hidden.id)
         let beforeFailedLaunch = workspace.sessions.count
         bridge.launch(sessionID: hidden.id, execute: true, checkSavedLogin: false)

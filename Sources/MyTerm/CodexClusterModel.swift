@@ -23,7 +23,7 @@ final class CodexClusterModel: ObservableObject {
     func add(_ name: String) -> UUID? {
         guard !loadFailed, !busy, !cancelled else { return nil }
         do {
-            var next = catalog
+            var next = try CodexClusterCatalog.load(from: index)
             let cluster = try next.addCluster(name)
             try next.save(to: index); catalog = next; message = ""
             return cluster.id
@@ -40,10 +40,10 @@ final class CodexClusterModel: ObservableObject {
         catalog.clusters.first(where: { $0.id == id }).map { catalog.directoryURL(for: $0, defaultDirectory: defaultDirectory) }
     }
     @discardableResult
-    private func update(_ edit: (inout CodexClusterCatalog) throws -> Void) -> Bool {
-        guard !busy, !loadFailed, !cancelled else { return false }
+    private func update(allowCompletedLaunch: Bool = false, _ edit: (inout CodexClusterCatalog) throws -> Void) -> Bool {
+        guard !busy, !loadFailed, (!cancelled || allowCompletedLaunch) else { return false }
         do {
-            var next = catalog; try edit(&next)
+            var next = try CodexClusterCatalog.load(from: index); try edit(&next)
             try next.save(to: index); catalog = next; message = ""; return true
         } catch { message = error.localizedDescription; return false }
     }
@@ -61,15 +61,63 @@ final class CodexClusterModel: ObservableObject {
         update { try $0.removeConversation(id, openThreads: openThreads) }
     }
     func removeCluster(_ id: UUID, openThreads: Set<String>) -> Bool {
-        update { try $0.removeCluster(id, openThreads: openThreads) }
+        update { try $0.removeCluster(id, openThreads: openThreads, defaultDirectory: defaultDirectory) }
+    }
+    func moveConversation(_ id: String, to folder: UUID?) -> Bool {
+        update { try $0.moveConversation(id, to: folder, defaultDirectory: defaultDirectory) }
+    }
+    func directory(for record: CodexClusterConversation) -> URL {
+        catalog.conversationDirectory(record, defaultDirectory: defaultDirectory)
     }
     func renameCluster(_ id: UUID, name: String) {
         update { try $0.renameCluster(id, name: name) }
     }
+    @discardableResult
+    func recordSSH(_ binding: CodexSSHBinding, conversationID: String) -> Bool {
+        update(allowCompletedLaunch: true) { try $0.recordSSH(binding, conversationID: conversationID) }
+    }
+    func renameConversation(_ id: String, name input: String, bridge: CodexBridge, completion: @escaping (String) -> Void = { _ in }) {
+        guard !busy, !loadFailed, !cancelled, let record = catalog.conversations.first(where: { $0.id == id }) else { return }
+        do {
+            let name = try CodexClusterCatalog.validatedName(input), executable = try bridge.executable()
+            var environment = try bridge.saveConnection()
+            let relay = try bridge.socksRelay()
+            if let relay { environment = try relay.environment(base: environment) }
+            let directory = directory(for: record).path
+            busy = true; message = "正在更新对话名称…"
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let result = Result {
+                    let client = try CodexThreadClient(executable: executable, environment: environment)
+                    defer { client.close(); withExtendedLifetime(relay) {} }
+                    try client.rename(id, directory: directory, name: name)
+                }
+                RunLoop.main.perform { [self] in
+                    busy = false
+                    do {
+                        try result.get()
+                        // Persist a completed explicit rename even if its window closed meanwhile.
+                        var next = try CodexClusterCatalog.load(from: index)
+                        guard let i = next.conversations.firstIndex(where: { $0.id == id }) else { return }
+                        next.conversations[i].title = name
+                        try next.save(to: index); catalog = next
+                        checks[id] = .available(name: name); message = ""; completion(name)
+                    } catch {
+                        checks[id] = (error as? CodexThreadRequestError)?.isMissingThread(id) == true ? .missing : .unverified(reason: error.localizedDescription)
+                        message = error.localizedDescription
+                    }
+                }
+            }
+        } catch { message = error.localizedDescription }
+    }
     /// Explicit, metadata-only refresh. A shared deadline bounds even a very large catalog.
-    func refresh(clusterID: UUID, bridge: CodexBridge) {
-        guard !busy, !loadFailed, !cancelled, let directory = directory(for: clusterID) else { return }
-        let records = conversations(in: clusterID)
+    func refresh(clusterID: UUID? = nil, all: Bool = false, conversationID: String? = nil, recordIDs: Set<String>? = nil, bridge: CodexBridge) {
+        guard !busy, !loadFailed, !cancelled else { return }
+        let records = catalog.conversations.filter {
+            if let recordIDs { return recordIDs.contains($0.id) }
+            if let conversationID { return $0.id == conversationID }
+            return all || $0.clusterID == clusterID
+        }
+        let directories = Dictionary(uniqueKeysWithValues: records.map { ($0.id, directory(for: $0).path) })
         guard !records.isEmpty else { return }
         do {
             let executable = try bridge.executable()
@@ -93,7 +141,7 @@ final class CodexClusterModel: ObservableObject {
                             results[record.id] = .unverified(reason: "前一项检查失败，本项未检查；请重试。")
                             continue
                         }
-                        let result = CodexConversationCheck.read(id: record.id, directory: directory.path, client: client)
+                        let result = CodexConversationCheck.read(id: record.id, directory: directories[record.id]!, client: client)
                         results[record.id] = result
                         // Stop on an ambiguous error rather than repeatedly hammering a broken host.
                         if case .unverified(let reason) = result { failure = reason }
@@ -110,7 +158,7 @@ final class CodexClusterModel: ObservableObject {
                         var next = try CodexClusterCatalog.load(from: index)
                         for i in next.conversations.indices {
                             let record = next.conversations[i]
-                            guard record.clusterID == clusterID else { continue }
+                            guard directories[record.id] != nil else { continue }
                             if case .available(let name) = completed[record.id], let name, !name.isEmpty {
                                 next.conversations[i].title = name
                             }
@@ -128,21 +176,28 @@ final class CodexClusterModel: ObservableObject {
     func conversations(in cluster: UUID?) -> [CodexClusterConversation] {
         catalog.conversations.filter { $0.clusterID == cluster }.sorted { $0.lastOpened > $1.lastOpened }
     }
-    func prepare(clusterID: UUID, conversationID: String?, title: String, serverID: UUID?,
+    func prepare(clusterID: UUID?, conversationID: String?, title: String, serverID: UUID?,
                  bridge: CodexBridge, completion: @escaping (CodexConversationLaunch) -> Void) {
-        guard !busy, !loadFailed, !cancelled, let cluster = catalog.clusters.first(where: { $0.id == clusterID }) else { return }
+        guard !busy, !loadFailed, !cancelled else { return }
         do {
-            let existing = conversationID.flatMap { id in catalog.conversations.first { $0.id == id && $0.clusterID == clusterID } }
-            guard conversationID == nil || existing != nil else { throw ConfigurationError.invalid("请选择所选集群中的对话。") }
-            guard existing != nil || catalog.conversations.count < 10000 else { throw ConfigurationError.invalid("集群对话数量已达上限。") }
-            let name = try existing?.title ?? catalog.uniqueTitle(title, cluster: clusterID)
-            let directory = catalog.directoryURL(for: cluster, defaultDirectory: defaultDirectory)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let existing = conversationID.flatMap { id in catalog.conversations.first { $0.id == id } }
+            guard conversationID == nil || existing != nil else { throw ConfigurationError.invalid("请选择有效的对话。") }
+            guard existing != nil || clusterID == nil || catalog.clusters.contains(where: { $0.id == clusterID }) else {
+                throw ConfigurationError.invalid("请选择文件夹。")
+            }
+            guard existing != nil || catalog.conversations.count < 10000 else { throw ConfigurationError.invalid("对话数量已达上限。") }
+            let name = try existing?.title ?? catalog.suggestedTitle(title)
+            let directory = existing.map { self.directory(for: $0) } ?? projectsDirectory
+                .appendingPathComponent("Conversations").appendingPathComponent(UUID().uuidString)
+            if existing == nil {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
             let executable = try bridge.executable()
             var environment = try bridge.saveConnection()
             let relay = try bridge.socksRelay()
             if let relay { environment = try relay.environment(base: environment) }
-            busy = true; message = "正在准备集群对话…"
+            busy = true; message = "正在准备对话…"
+            if let existing { checks.removeValue(forKey: existing.id) }
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 let result: Result<(String, String), Error>
                 do {
@@ -150,6 +205,10 @@ final class CodexClusterModel: ObservableObject {
                     defer { client.close(); withExtendedLifetime(relay) {} }
                     if let existing {
                         let savedName = try client.read(existing.id, directory: directory.path)
+                        var isDirectory: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                            throw ConfigurationError.invalid("对话工作目录不存在，请恢复原目录后重试。")
+                        }
                         result = .success((existing.id, savedName ?? name))
                     } else {
                         result = .success((try client.create(directory: directory.path, name: name), name))
@@ -159,15 +218,37 @@ final class CodexClusterModel: ObservableObject {
                     busy = false
                     do {
                         let (id, savedName) = try result.get()
-                        var next = catalog
-                        next.conversations.removeAll { $0.id == id }
-                        next.conversations.append(CodexClusterConversation(id: id, clusterID: clusterID, title: savedName, lastOpened: Date()))
-                        if let serverID { next.serverClusters[serverID.uuidString] = clusterID }
+                        if cancelled && existing != nil { return }
+                        var next = try CodexClusterCatalog.load(from: index)
+                        let folderID: UUID?
+                        if existing != nil {
+                            guard let latest = next.conversations.first(where: { $0.id == id }) else {
+                                throw ConfigurationError.invalid("请选择有效的对话。")
+                            }
+                            folderID = latest.clusterID
+                        } else { folderID = clusterID }
+                        let previous = next.conversations.first { $0.id == id }
+                        var record = CodexClusterConversation(id: id, clusterID: folderID, title: savedName,
+                            lastOpened: previous?.lastOpened ?? Date(), directory: directory.path)
+                        record.sshBindings = previous?.sshBindings
+                        next.conversations.removeAll { $0.id == id }; next.conversations.append(record)
+
                         try next.save(to: index); catalog = next; message = ""
+                        checks[id] = .available(name: savedName)
                         guard !cancelled else { return }
                         completion(CodexConversationLaunch(threadID: id, directory: directory.path,
-                            label: "Codex · " + cluster.name + " · " + savedName, isNew: existing == nil))
-                    } catch { message = error.localizedDescription }
+                            label: "Codex · " + savedName, isNew: existing == nil))
+                    } catch {
+                        if let existing {
+                            if let request = error as? CodexThreadRequestError, request.isMissingThread(existing.id) {
+                                checks[existing.id] = .missing
+                                message = "未找到该 Codex 对话。可重试检查、移除记录或新建独立对话；原历史不会自动恢复。"
+                            } else {
+                                checks[existing.id] = .unverified(reason: error.localizedDescription)
+                                message = "暂时无法验证对话，请检查 CLI、代理、权限和工作目录后重试。"
+                            }
+                        } else { message = error.localizedDescription }
+                    }
                 }
             }
         } catch { message = error.localizedDescription }

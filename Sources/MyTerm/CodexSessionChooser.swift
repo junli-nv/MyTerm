@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 import MyTermCore
+import Combine
 
-/// Launch settings live here; the action row stays outside the scrolling form.
+/// SSH first. The launch selection and management browsing have separate state.
 struct CodexSessionChooser: View {
     @ObservedObject private var language = LanguagePreferences.shared
     @ObservedObject var workspace: Workspace
@@ -10,161 +11,186 @@ struct CodexSessionChooser: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var clusters: CodexClusterModel
     @StateObject private var selection: CodexChooserState
-    init(workspace: Workspace, bridge: CodexBridge, selection: CodexChooserState = CodexChooserState()) {
+    init(workspace: Workspace, bridge: CodexBridge, selection: CodexChooserState = CodexChooserState(), model: CodexClusterModel? = nil) {
         self.workspace = workspace; self.bridge = bridge
         _selection = StateObject(wrappedValue: selection)
-        _clusters = StateObject(wrappedValue: CodexClusterModel(root: workspace.credentialStore.directory.deletingLastPathComponent()))
+        _clusters = StateObject(wrappedValue: model ?? CodexClusterModel(root: workspace.credentialStore.directory.deletingLastPathComponent()))
+    }
+    private var target: TerminalSession? { workspace.sessions.first { $0.id == selection.selected && $0.server != nil } }
+    private var record: CodexClusterConversation? { clusters.catalog.conversations.first { $0.id == selection.conversationID } }
+    private var changingTarget: Bool {
+        guard selection.resume, let previous = record?.sshBindings?.last, let server = target?.sourceServer else { return false }
+        return previous.id != server.id
     }
     var body: some View {
         VStack(spacing: 0) {
-            form.disabled(clusters.busy || bridge.busy)
+            HStack {
+                navigation("启动对话", "launch", managing: false)
+                navigation("对话管理", "manage", managing: true)
+                Spacer()
+            }.padding(.horizontal, 24).padding(.vertical, 12)
             Divider()
-            actions
-        }.frame(minWidth: 640, idealWidth: 720, maxWidth: .infinity, minHeight: 480, idealHeight: 680, maxHeight: .infinity)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if !selection.managing { sshChoices }
+                    CodexConversationPicker(model: clusters, selection: selection, workspace: workspace, bridge: bridge, create: create)
+                        .disabled(!selection.managing && target?.isRunning != true)
+                    if !selection.managing {
+                        targetSummary
+                        DisclosureGroup("读取与执行设置", isExpanded: $selection.executionExpanded) { executionSettings }
+                    }
+                    if !clusters.message.isEmpty { Text(L10n.text(clusters.message)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                    if !bridge.message.isEmpty { Text(L10n.text(bridge.message)).font(.caption).fixedSize(horizontal: false, vertical: true) }
+                }.padding(24)
+            }.scrollIndicators(.visible).disabled(clusters.busy || bridge.busy)
+            Divider()
+            footer
+        }.frame(minWidth: 640, idealWidth: 780, maxWidth: .infinity, minHeight: 480, idealHeight: 720, maxHeight: .infinity)
             .environment(\.locale, language.locale)
-            .onDisappear { clusters.cancelLaunch() }
-            .onReceive(bridge.$launchGeneration.dropFirst()) { _ in dismiss() }
             .onAppear {
                 selection.selected = nil; selection.includeHistory = false; selection.execute = true
-                selection.conversationTitle = L10n.text("日常运维")
-                if selection.clusterID == nil {
-                    selection.clusterID = clusters.defaultCluster()
-                    selection.conversationID = nil; selection.resume = false
-                }
+                selection.resume = false; selection.conversationID = nil; selection.creating = false
+                selection.managing = false; selection.managementID = nil; selection.allConversations = false; selection.search = ""
             }
-            .onChange(of: selection.selected) { _, id in
-                guard let session = workspace.sessions.first(where: { $0.id == id }), let server = session.sourceServer else { return }
-                if let saved = clusters.catalog.serverClusters[server.id.uuidString] { selectCluster(saved) }
-                else if selection.clusterID == nil { selection.clusterName = workspace.groups.first(where: { $0.serverIDs.contains(server.id) })?.name ?? "" }
+            .onDisappear { clusters.cancelLaunch() }
+            .onReceive(bridge.$launchGeneration.dropFirst()) { _ in dismiss() }
+            .onReceive(Publishers.MergeMany(workspace.sessions.filter { $0.server != nil }.map { $0.objectWillChange })) { _ in
+                selection.objectWillChange.send()
+            }
+            .onChange(of: selection.selected) { _, _ in
+                // A deliberately selected cross-target conversation remains visible.
+                if selection.resume, let record, let id = target?.sourceServer?.id,
+                   record.sshBindings?.contains(where: { $0.id == id }) != true { selection.allConversations = true }
             }
     }
-
-    private var form: some View {
-        ScrollView { VStack(alignment: .leading, spacing: 14) {
-            Text("选择 SSH 会话").font(.title2.bold())
+    private func navigation(_ title: String, _ id: String, managing: Bool) -> some View {
+        CodexCatalogButton(title: L10n.text(title), identifier: "codex.page." + id) {
+            selection.managing = managing
+        }.frame(width: CodexCatalogButton.preferredWidth(L10n.text(title)), height: 28)
+            .background(selection.managing == managing ? Color.accentColor.opacity(0.12) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+    private var sshChoices: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("选择本次 SSH 会话").font(.headline).accessibilityIdentifier("codex.step.ssh")
+            ForEach(workspace.sessions.filter { $0.server != nil }) { session in
+                CodexSSHChoice(session: session, selected: selection.selected == session.id) { selection.selected = session.id }
+            }
+            if !workspace.sessions.contains(where: { $0.server != nil }) { Text("当前没有 SSH 标签。请先打开需要分析的会话。") }
             Text("确认启动即允许 Codex 按任务需要读取所选 SSH 标签。默认不回溯已有输出。")
-                .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(workspace.sessions.filter { $0.server != nil }) { session in
-                        Button { selection.selected = session.id } label: {
-                            HStack(alignment: .top) {
-                                Image(systemName: selection.selected == session.id ? "largecircle.fill.circle" : "circle")
-                                Text(session.label + " · " + (session.server?.host ?? "")).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                                Spacer()
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                    if !workspace.sessions.contains(where: { $0.server != nil }) {
-                        Text("当前没有 SSH 标签。请先打开需要分析的会话。")
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.scrollIndicators(.visible).frame(minHeight: 100, maxHeight: 220)
-            clusterForm
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    @ViewBuilder private var targetSummary: some View {
+        if changingTarget, let previous = record?.sshBindings?.last, let target {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("本次将更换执行目标").font(.headline)
+                Text(previous.name + " → " + target.label).fixedSize(horizontal: false, vertical: true)
+                Text("保留原对话历史和名称，旧输出属于原集群。启动后关联本次目标，不自动重放旧命令。")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12)).clipShape(RoundedRectangle(cornerRadius: 7))
+                .accessibilityIdentifier("codex.target.changed")
+        } else if target == nil { Text("请先选择 SSH 会话。").foregroundStyle(.secondary) }
+        else if target?.isRunning != true { Text("所选 SSH 已断开，请先重新连接。").foregroundStyle(.orange) }
+        if selection.resume, let record {
+            Text(L10n.text("继续对话：") + record.title).font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    private var executionSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
             Toggle("接入时读取已有输出", isOn: $selection.includeHistory)
             Text("默认关闭：接入后等待你的任务，从后续命令开始分析。需要回溯排查时再开启；不影响执行命令的完整输出读取。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if selection.includeHistory { CodexHistoryLimits(bridge: bridge) }
             Toggle("允许执行 SSH 命令", isOn: $selection.execute)
-            if selection.execute {
-                CodexExecutionSettings(limits: $bridge.launchExecutionSettings)
-            }
+            if selection.execute { CodexExecutionSettings(limits: $bridge.launchExecutionSettings) }
             Text("默认启用命令执行；取消勾选可保持只读。请核对审批模式。独立通道不共享当前终端目录或 tmux 状态。")
                 .font(.caption).fixedSize(horizontal: false, vertical: true)
-        }.padding(24) }.scrollIndicators(.visible)
+        }
     }
-
-    private func selectCluster(_ id: UUID?) {
-        selection.clusterID = id
-        selection.conversationID = clusters.conversations(in: id).first?.id
-        selection.resume = selection.conversationID != nil
+    private var canStart: Bool {
+        target?.isRunning == true && !clusters.busy && !bridge.busy &&
+            (!selection.execute || (try? bridge.launchExecutionSettings.validate()) != nil) &&
+            (selection.resume ? record != nil && clusters.checks[record!.id] != .missing && !workspace.sessions.contains { $0.codexThreadID == record!.id } : selection.creating)
     }
-    private var clusterForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("MyTerm 集群分组与对话").font(.headline)
-            Toggle("从全部 Codex 历史中恢复（旧版入口）", isOn: $selection.legacyPicker)
-            if selection.legacyPicker {
-                Text("在 Codex 原生列表中选择旧对话；重新关联本次 SSH，不自动归入集群。")
-                    .font(.caption).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Picker("MyTerm 集群分组", selection: Binding(get: { selection.clusterID }, set: { selectCluster($0) })) {
-                    if selection.clusterID == nil {
-                        Text("请选择集群分组。").tag(Optional<UUID>.none)
-                    }
-                    ForEach(clusters.catalog.clusters) { cluster in
-                        Text(cluster.id == clusters.catalog.defaultClusterID && cluster.name == "Default" ? L10n.text("默认分组") : cluster.name)
-                            .tag(Optional(cluster.id))
-                    }
-                }
-                HStack {
-                    TextField("新集群名称", text: $selection.clusterName)
-                    Button("创建集群") { if let id = clusters.add(selection.clusterName) { selectCluster(id); selection.clusterName = "" } }
-                        .disabled(selection.clusterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || clusters.busy)
-                }
-                Toggle("继续已有集群对话", isOn: $selection.resume)
-                if selection.resume {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(clusters.conversations(in: selection.clusterID)) { conversation in
-                                Button { selection.conversationID = conversation.id } label: {
-                                    HStack(alignment: .top) {
-                                        Image(systemName: selection.conversationID == conversation.id ? "largecircle.fill.circle" : "circle")
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(conversation.title).fixedSize(horizontal: false, vertical: true)
-                                            CodexConversationStatus(check: clusters.checks[conversation.id])
-                                        }
-                                        Spacer()
-                                        Text(conversation.lastOpened, style: .date).font(.caption).foregroundStyle(.secondary)
-                                    }.contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                            }
-                            if clusters.conversations(in: selection.clusterID).isEmpty { Text("该集群还没有对话，请新建对话。") }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 160).scrollIndicators(.visible)
-                } else {
-                    TextField("对话名称（默认日常运维）", text: $selection.conversationTitle)
-                }
-                CodexClusterManagement(clusters: clusters, workspace: workspace, selection: selection, bridge: bridge)
-                Text("分组由 MyTerm 管理，不与 Codex 原生项目同步。SSH 是本次连接目标；继续对话保留历史，启动前请核对目标。")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if selection.resume, let conversation = clusters.conversations(in: selection.clusterID).first(where: { $0.id == selection.conversationID }) {
-                    Text(L10n.text("继续对话：") + conversation.title).font(.caption)
-                }
-                if let target = workspace.sessions.first(where: { $0.id == selection.selected }) {
-                    Text(L10n.text("关联 SSH：") + target.label).font(.caption)
-                }
-            }
-            if !clusters.message.isEmpty { Text(L10n.text(clusters.message)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-            if !bridge.message.isEmpty { Text(L10n.text(bridge.message)).font(.caption).fixedSize(horizontal: false, vertical: true) }
-        }.disabled(clusters.busy)
+    @ViewBuilder private var footer: some View {
+        if selection.managing {
+            HStack {
+                Button("返回启动页") { selection.managing = false }
+                Spacer()
+                CodexCatalogButton(title: L10n.text("使用此对话"), identifier: "codex.conversations.use",
+                    enabled: !clusters.busy && selection.managementID != nil && clusters.checks[selection.managementID ?? ""] != .missing) {
+                    guard let id = selection.managementID, clusters.catalog.conversations.contains(where: { $0.id == id }) else { return }
+                    selection.selectConversation(id); selection.creating = false; selection.allConversations = true; selection.search = ""; selection.managing = false
+                }.frame(width: 140, height: 28)
+            }.padding(.horizontal, 24).padding(.vertical, 16)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if let target { Text(L10n.text("本次目标：") + target.label).font(.caption).lineLimit(2) }
+                CodexLaunchActions(enabled: canStart, title: changingTarget ? "在所选 SSH 继续" : selection.resume ? "继续对话" : "新建并启动",
+                    cancel: { clusters.cancelLaunch(); dismiss() }, launch: launch)
+                    .frame(height: 28)
+            }.padding(.horizontal, 24).padding(.vertical, 14)
+        }
     }
-
-    private var actions: some View {
-        CodexLaunchActions(
-            enabled: !bridge.busy && !clusters.busy && (selection.legacyPicker || (!selection.resume || selection.conversationID != nil)) && (!selection.execute || (try? bridge.launchExecutionSettings.validate()) != nil)
-                && workspace.sessions.contains(where: { $0.id == selection.selected && $0.server != nil }),
-            cancel: { clusters.cancelLaunch(); dismiss() },
-            launch: {
-                guard bridge.configurationIssue == nil else { bridge.message = bridge.configurationIssue ?? ""; return }
-                if !bridge.enabled { bridge.start() }
-                if selection.legacyPicker {
-                    bridge.launch(sessionID: selection.selected, includeHistory: selection.includeHistory,
-                        execute: selection.execute, limits: bridge.launchExecutionSettings, resume: true)
-                } else if let clusterID = selection.clusterID ?? clusters.defaultCluster() {
-                    let target = selection.selected
-                    let includeHistory = selection.includeHistory, execute = selection.execute
-                    let limits = bridge.launchExecutionSettings
-                    let existing = selection.resume ? selection.conversationID : nil
-                    let title = selection.conversationTitle.isEmpty ? L10n.text("日常运维") : selection.conversationTitle
-                    let serverID = workspace.sessions.first(where: { $0.id == target })?.sourceServer?.id
+    private func create() {
+        let managing = selection.managing
+        guard managing || target?.isRunning == true else { return }
+        let label = String((target?.label ?? L10n.text("新对话")).filter { !$0.isNewline && !$0.isASCIIControl }.prefix(100))
+        let suggestion = (try? clusters.catalog.suggestedTitle(label)) ?? L10n.text("新对话")
+        let detail = (target.map { L10n.text("本次目标：") + $0.label + "\n" } ?? "") + L10n.text("根据所选 SSH 名称预填，可以修改。新对话不继承其他对话历史。")
+        CodexConversationDialogs.name(title: "新建对话", value: suggestion, detail: detail, submit: managing ? "创建对话" : "创建并启动") { input in
+            do {
+                let name = try CodexClusterCatalog.validatedName(input)
+                if managing {
                     bridge.checkLogin(loginIfNeeded: true, shouldContinue: { !clusters.cancelled }) {
-                        clusters.prepare(clusterID: clusterID, conversationID: existing, title: title, serverID: serverID, bridge: bridge) { conversation in
-                            bridge.launch(sessionID: target, includeHistory: includeHistory, execute: execute,
-                                limits: limits, checkSavedLogin: false, resume: true, conversation: conversation)
+                        clusters.prepare(clusterID: nil, conversationID: nil, title: name, serverID: nil, bridge: bridge) { conversation in
+                            selection.managementSearch = ""; selection.managementSSH = "all"; selection.managementID = conversation.threadID
                         }
                     }
+                } else {
+                    selection.conversationTitle = name; selection.beginNewConversation(); selection.creating = true
+                    launch()
                 }
-            }
-        ).frame(height: 28).padding(.horizontal, 24).padding(.vertical, 16)
+            } catch { clusters.message = error.localizedDescription }
+        }
     }
+    private func launch() {
+        guard canStart, let selected = target, let server = selected.sourceServer else { return }
+        guard bridge.configurationIssue == nil else { bridge.message = bridge.configurationIssue ?? ""; return }
+        if !bridge.enabled { bridge.start() }
+        let includeHistory = selection.includeHistory, execute = selection.execute, limits = bridge.launchExecutionSettings
+        let existing = selection.resume ? selection.conversationID : nil
+        let binding = CodexSSHBinding(id: server.id, name: selected.label, host: server.host)
+        bridge.checkLogin(loginIfNeeded: true, shouldContinue: { !clusters.cancelled && selected.isRunning && selection.selected == selected.id }) {
+            guard selected.isRunning, selection.selected == selected.id else { return }
+            clusters.prepare(clusterID: nil, conversationID: existing, title: selection.conversationTitle, serverID: server.id, bridge: bridge) { conversation in
+                guard selected.isRunning, workspace.sessions.contains(where: { $0.id == selected.id }), selection.selected == selected.id else {
+                    clusters.message = "所选 SSH 已断开，请先重新连接。"; return
+                }
+                let previous = bridge.launchGeneration
+                bridge.launch(sessionID: selected.id, includeHistory: includeHistory, execute: execute,
+                    limits: limits, checkSavedLogin: false, conversation: conversation)
+                if bridge.launchGeneration != previous { _ = clusters.recordSSH(binding, conversationID: conversation.threadID) }
+            }
+        }
+    }
+}
+
+private struct CodexSSHChoice: View {
+    @ObservedObject var session: TerminalSession
+    let selected: Bool
+    let choose: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            CodexCatalogButton(title: (selected ? "● " : "○ ") + session.label + " · " + (session.server?.host ?? ""),
+                identifier: "codex.ssh." + session.id.uuidString, enabled: session.isRunning, action: choose)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            if !session.isRunning { Text("SSH 已断开").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private extension Character {
+    var isASCIIControl: Bool { unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) } }
 }

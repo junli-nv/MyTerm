@@ -3,6 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' packaging/Info.plist)
 architecture=$(/usr/bin/uname -m)
+# Match the app default rather than a PATH wrapper which can rewrite test env.
+if [[ -z "${MYTERM_TEST_CODEX:-}" ]]; then
+    if [[ -x /opt/homebrew/bin/codex ]]; then export MYTERM_TEST_CODEX=/opt/homebrew/bin/codex
+    else export MYTERM_TEST_CODEX="$(command -v codex)"; fi
+fi
 release_dir="$PWD/dist/releases/$version"
 if [[ -e "$release_dir" ]]; then
     echo "Release directory already exists: $release_dir" >&2

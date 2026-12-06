@@ -389,6 +389,12 @@ final class TerminalContainer: NSView {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { configure(session, isFocused: isFocused); needsLayout = true }
+        if let window {
+            // SwiftUI can remount the same container/document pair. AppKit then
+            // leaves the window as responder, without a document swap to rearm
+            // focus. Keep an existing editor/other pane's responder intact.
+            if window.firstResponder == nil || window.firstResponder === window { focusOnAttach = true }
+            configure(session, isFocused: isFocused); needsLayout = true
+        }
     }
 }

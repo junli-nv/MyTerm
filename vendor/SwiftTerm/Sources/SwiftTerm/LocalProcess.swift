@@ -26,6 +26,7 @@ public class LocalProcess {
     private var exitStatus: Int32?
     private var exitObserved = false
     private var exitDelivered = false
+    private var exitRetry: DispatchWorkItem?
     private var loggingDir: String?
     private var logFileCounter = 0
 #if os(macOS)
@@ -98,6 +99,11 @@ public class LocalProcess {
             streamEnded = true
             running = false
             releaseIO(stop: false)
+            // EOF and the one-shot process event may arrive in either order.
+            // Reap here as well: fast children can exit before the event source
+            // is registered, or its event can arrive before waitpid is ready.
+            if shellPid > 0 { observeExit(pid: shellPid, launch: launch) }
+            guard launch == generation else { return }
             deliverExitIfReady()
         } else {
             readNext(launch)
@@ -109,7 +115,19 @@ public class LocalProcess {
         var status: Int32 = 0
         var result: pid_t
         repeat { result = waitpid(pid, &status, WNOHANG) } while result == -1 && errno == EINTR
-        guard result != 0 else { return }
+        guard result != 0 else {
+            // A one-shot notification is not a guarantee of waitability yet.
+            // Keep at most one retry, only after EOF/an exit event, owned by
+            // this exact launch and PID. Ordinary live PTYs are never polled.
+            exitRetry?.cancel()
+            let retry = DispatchWorkItem { [weak self] in
+                self?.observeExit(pid: pid, launch: launch)
+            }
+            exitRetry = retry
+            dispatchQueue.asyncAfter(deadline: .now() + 0.05, execute: retry)
+            return
+        }
+        exitRetry?.cancel(); exitRetry = nil
         // Clear PID ownership before callbacks: a later terminate must never
         // signal a PID that the operating system has already recycled.
         shellPid = 0
@@ -151,6 +169,7 @@ public class LocalProcess {
     /// Close this launch's I/O and signal only a child still owned by this process.
     /// Callers which explicitly terminate are responsible for reaping the child.
     public func terminate() {
+        exitRetry?.cancel(); exitRetry = nil
         generation = UUID() // Late I/O callbacks must not touch a subsequent launch.
 #if os(macOS)
         childMonitor?.cancel(); childMonitor = nil
@@ -167,6 +186,7 @@ public class LocalProcess {
     }
 
     deinit {
+        exitRetry?.cancel()
 #if os(macOS)
         childMonitor?.cancel()
 #endif

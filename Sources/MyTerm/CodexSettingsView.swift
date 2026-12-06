@@ -188,11 +188,24 @@ final class CodexChooserState: ObservableObject {
     @Published var includeHistory = false
     @Published var execute = true
     @Published var resume = false
-    @Published var legacyPicker = false
     @Published var clusterID: UUID?
-    @Published var clusterName = ""
+    @Published var allConversations = false
+    @Published var newFolderID: UUID?
     @Published var conversationID: String?
     @Published var conversationTitle = ""
+    @Published var managing = false
+    @Published var search = ""
+    @Published var managementSearch = "" { didSet { if oldValue != managementSearch { managementID = nil } } }
+    @Published var managementSSH = "all" { didSet { if oldValue != managementSSH { managementID = nil } } }
+    @Published var managementID: String?
+    @Published var creating = false
+    @Published var executionExpanded = false
+    func showFolder(_ id: UUID?) {
+        allConversations = false; clusterID = id; newFolderID = id
+        beginNewConversation()
+    }
+    func beginNewConversation() { resume = false; conversationID = nil; newFolderID = allConversations ? nil : clusterID }
+    func selectConversation(_ id: String) { conversationID = id; resume = true }
 }
 
 struct CodexHistoryLimits: View {

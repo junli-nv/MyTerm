@@ -11,11 +11,14 @@ from pathlib import Path
 import shlex
 import socket
 import subprocess
+import sys
+from x11_window_tree import read_window_tree
 import tempfile
 import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+subprocess.run([sys.executable, str(Path(__file__).with_name("x11-window-tree-check.py"))], check=True)
 CONFIGURATION = os.environ.get("MYTERM_TEST_CONFIGURATION", "debug")
 if CONFIGURATION not in ("debug", "release"):
     raise ValueError("Invalid build configuration")
@@ -103,8 +106,8 @@ XAuthLocation {wrapper}
                 remote = prefix + shlex.join([str(X11 / "xmessage"), "-title", title, "-timeout", "15", "MyTerm X11 " + mode])
                 window = subprocess.Popen(command + [remote], env=environment, stdout=subprocess.DEVNULL, stderr=log)
                 for _ in range(100):
-                    tree = subprocess.check_output([str(X11 / "xwininfo"), "-root", "-tree"], env=environment, text=True, timeout=5)
-                    if title in tree:
+                    tree = read_window_tree(X11 / "xwininfo", environment)
+                    if tree is not None and title in tree:
                         break
                     if window.poll() is not None:
                         raise RuntimeError(f"{mode} X11 window exited before display")
@@ -113,8 +116,8 @@ XAuthLocation {wrapper}
                     raise RuntimeError(f"{mode} X11 window not found")
                 stop(window)
                 for _ in range(100):
-                    tree = subprocess.check_output([str(X11 / "xwininfo"), "-root", "-tree"], env=environment, text=True, timeout=5)
-                    if title not in tree:
+                    tree = read_window_tree(X11 / "xwininfo", environment)
+                    if tree is not None and title not in tree:
                         break
                     time.sleep(.05)
                 else:

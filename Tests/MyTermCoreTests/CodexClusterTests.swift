@@ -2,6 +2,14 @@ import Foundation
 import MyTermCore
 
 func checkCodexClusters() throws {
+    // Regression: removing an organizational folder must retain its conversation.
+    var removal = CodexClusterCatalog()
+    let folder = try removal.addCluster("Removal regression")
+    try removal.setProjectsDirectory("/tmp/myterm-folder-regression", defaultDirectory: URL(fileURLWithPath: "/tmp/myterm-folder-original"))
+    let retained = UUID().uuidString
+    removal.conversations.append(.init(id: retained, clusterID: folder.id, title: "Keep conversation", lastOpened: Date()))
+    try removal.removeCluster(folder.id, openThreads: [])
+    checkEqual(removal.conversations.map(\.id), [retained])
     let threadID = UUID().uuidString, association = UUID()
     let arguments = try CodexConnection.launchArguments(appExecutable: "/tmp/MyTerm.app/MyTerm", association: association,
         threadID: threadID, projectDirectory: "/tmp/GMI Dallas 集群")
@@ -74,7 +82,6 @@ func checkCodexClusters() throws {
     try catalog.save(to: url)
     let paths = try CodexClusterCatalog.load(from: url)
     checkEqual(paths.directoryURL(for: paths.clusters.first { $0.id == dallas.id }!, defaultDirectory: defaultDirectory), oldPath)
-    checkThrows(try catalog.removeCluster(dallas.id, openThreads: [thread]))
     checkThrows(try catalog.removeConversation(thread, openThreads: [thread]))
     checkEqual(catalog.serverClusters[server], dallas.id)
     try catalog.removeConversation(thread, openThreads: [])
@@ -82,6 +89,9 @@ func checkCodexClusters() throws {
     try catalog.removeCluster(dallas.id, openThreads: [])
     checkEqual(catalog.serverClusters[server], nil)
     checkFalse(catalog.conversations.contains { $0.clusterID == dallas.id })
+    checkEqual(catalog.conversations.filter { $0.clusterID == nil }.count, 1)
+    try checkCodexFolderMigration(root: root)
+    try checkCodexSSHConversations(root: root)
     checkEqual(catalog.clusters.contains { $0.id == london.id }, true)
     try catalog.save(to: url)
     checkFalse(try CodexClusterCatalog.load(from: url).clusters.contains { $0.id == dallas.id })

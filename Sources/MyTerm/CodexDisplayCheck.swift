@@ -113,6 +113,20 @@ enum CodexDisplayCheck {
         try require(session.terminal.getTerminal().rows == rowsBeforeDetails, "Opening/closing details resized the PTY")
         bridge.revokeExecution(session.id); settle()
         try require(session.terminal.getTerminal().rows == rowsBeforeDetails, "Authorization revocation resized the PTY")
+        func targetLabel() throws -> NSTextField {
+            guard let field = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.identifier?.rawValue == "codex.current.ssh" }) else {
+                throw ConfigurationError.invalid("Current SSH banner is missing")
+            }
+            return field
+        }
+        try require(try targetLabel().stringValue.contains(ssh.label), "Banner does not identify the actual bound SSH")
+        ssh.label = "Renamed target " + String(repeating: "long ", count: 60); settle()
+        try require(try targetLabel().stringValue.contains(ssh.label), "Banner did not update the current target name")
+        ssh.isRunning = false; settle()
+        try require(try targetLabel().stringValue.contains(L10n.text("SSH 已断开")), "Banner hides a disconnected target")
+        workspace.sessions.removeAll { $0.id == ssh.id }; settle()
+        try require(try targetLabel().stringValue.contains(L10n.text("SSH 已断开")), "Closed target disappeared without a disconnect indication")
+        try require(session.terminal.getTerminal().rows == rowsBeforeDetails, "Target state/name changes resized the PTY")
         print("PASS: Codex command state changes preserve real terminal geometry")
     }
 

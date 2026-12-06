@@ -2,6 +2,20 @@ import Foundation
 import Darwin
 import MyTermCore
 
+// A child-only fixture forces real EOF while its session leader remains alive.
+if CommandLine.arguments.contains("--pty-detach-before-exit") {
+    signal(SIGHUP, SIG_IGN)
+    let marker = Array("OLD".utf8)
+    marker.withUnsafeBytes { bytes in _ = Darwin.write(STDOUT_FILENO, bytes.baseAddress, bytes.count) }
+    guard getpid() == getsid(0), let slave = ttyname(STDIN_FILENO), revoke(slave) == 0 else {
+        perror("isolated PTY fixture revoke")
+        exit(9)
+    }
+    close(STDIN_FILENO); close(STDOUT_FILENO); close(STDERR_FILENO)
+    usleep(3_000_000)
+    exit(0)
+}
+
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--codex-upload-fixture" {
     try runCodexUploadFixture(control: CommandLine.arguments[2], root: URL(fileURLWithPath: CommandLine.arguments[3]))
     exit(0)
@@ -145,9 +159,22 @@ func wait(for expectations: [CheckExpectation], timeout: TimeInterval) {
     for item in expectations where !item.fulfilled { fail("Timed out: \(item.description)") }
 }
 
+if CommandLine.arguments.contains("--codex-index-limit-fixture") {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("myterm-index-limit-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try checkCodexIndexWriteLimit(root: root)
+    try? FileManager.default.removeItem(at: root)
+    print("PASS: expanded migration remains readable; oversized writes preserve original and backup; reduced index retries")
+    exit(0)
+}
 let serverTests = ServerTests()
 let ptyTests = PTYTests()
 let features = FeatureTests()
+if CommandLine.arguments.contains("--pty-exit-fixture") {
+    ptyTests.testExitAfterLostProcessNotification()
+    print("PASS: PTY missing exit notification, EOF-before-exit, exact status and single callback")
+    exit(0)
+}
 let checks: [(String, () throws -> Void)] = [
     ("Tab appearance persistence and connection isolation", checkTabAppearance),
     ("Bilingual diagnostic summaries, unknown evidence, EOF and multiple helpers", checkDiagnosticSummary),
@@ -178,6 +205,7 @@ let checks: [(String, () throws -> Void)] = [
     ("Configuration round trip and corruption", serverTests.testRepositoryRoundTripAndCorruption),
     ("Bash PTY input, Unicode, size and exit", ptyTests.testBashPTYInputOutputSizeAndExit),
     ("Interactive shell closes and is reaped", ptyTests.testCloseReapsInteractiveShell),
+    ("PTY EOF recovers a missing process event and retains exit status", ptyTests.testExitAfterLostProcessNotification),
     ("Retained PTYs close after drain, EOF-before-exit and 100 cycles", ptyTests.testRetainedExitResources),
     ("Child ignoring HUP and TERM is closed and reaped", ptyTests.testUncooperativeChildCleanup),
     ("Compression, authentication, proxies, jumps and forwards", features.connectionOptions),

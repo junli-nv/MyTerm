@@ -24,6 +24,11 @@ enum SessionTabContextMenuCheck {
             settle()
         }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func focusState() -> String {
+            let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+            let owner = workspace.sessions.first { $0.terminal === window.firstResponder }?.id.uuidString ?? "none"
+            return "responder=\(responder), owner=\(owner), selected=\(workspace.selectedID?.uuidString ?? "none"), key=\(window.isKeyWindow), active=\(NSApp.isActive), modal=\(NSApp.modalWindow != nil), sheet=\(window.attachedSheet != nil)"
+        }
         func tabView(_ id: UUID) throws -> SessionTabNativeView {
             guard let view = descendants(window.contentView!).compactMap({ $0 as? SessionTabNativeView }).first(where: {
                 $0.identifier?.rawValue == "session.tab.menu." + id.uuidString
@@ -54,7 +59,7 @@ enum SessionTabContextMenuCheck {
             try require(workspace.selectedID == target.id, "Single click failed to select tab")
             settle()
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-            try require(window.firstResponder === target.terminal, "Selected terminal did not receive keyboard focus")
+            try require(window.firstResponder === target.terminal, "Selected terminal did not receive keyboard focus: target=\(target.id), attached=\(target.terminal.window === window), \(focusState())")
             let active = try tabView(target.id)
             let locations = [NSPoint(x: 2, y: active.bounds.midY),
                              NSPoint(x: active.bounds.width * 0.5, y: 2),
@@ -79,15 +84,18 @@ enum SessionTabContextMenuCheck {
                 var opened = false, ended = false, survivedRelease = false
                 var openings = 0
                 var trackedMenu: NSMenu?
+                var menuFocus = ""
                 var releaseTimer: Timer?, closeTimer: Timer?
                 let endObserver = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { notification in
                     guard let menu = notification.object as? NSMenu, menu === trackedMenu else { return }
                     ended = true
+                    menuFocus += "; end: " + focusState()
                 }
                 let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { notification in
                     guard let menu = notification.object as? NSMenu,
                           menu.items.first?.title == L10n.text("复制会话（新连接）") else { return }
                     trackedMenu = menu
+                    menuFocus = "begin: " + focusState()
                     opened = true
                     openings += 1
                     ended = false
@@ -122,7 +130,7 @@ enum SessionTabContextMenuCheck {
                 releaseTimer?.invalidate(); closeTimer?.invalidate()
                 NotificationCenter.default.removeObserver(observer)
                 NotificationCenter.default.removeObserver(endObserver)
-                try require(opened && survivedRelease && ended, "Context menu at \(location): opened=\(opened), survivedRelease=\(survivedRelease), ended=\(ended), openings=\(openings), key=\(window.isKeyWindow), active=\(NSApp.isActive), targetAttached=\(liveTarget.window === window)")
+                try require(opened && survivedRelease && ended, "Context menu at \(location): opened=\(opened), survivedRelease=\(survivedRelease), ended=\(ended), openings=\(openings), key=\(window.isKeyWindow), active=\(NSApp.isActive), targetAttached=\(liveTarget.window === window); \(menuFocus)")
                 try require(workspace.selectedID == target.id, "Context click did not select its target")
             }
             let menu = try tabView(target.id).buildMenu!()!

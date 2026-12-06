@@ -20,8 +20,14 @@ final class WindowControlsCheck {
     static func run(window: NSWindow, workspace: Workspace) {
         let check = WindowControlsCheck(window: window, workspace: workspace)
         do {
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--terminal-focus-only") {
+                try TerminalContainerFocusCheck.run()
+                workspace.stopAll(); NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--codex-bridge-only") {
                 try CodexBridgeCheck.run()
+                try CodexConversationChooserCheck.run()
                 workspace.stopAll(); NSApp.terminate(nil)
                 return
             }
@@ -41,10 +47,18 @@ final class WindowControlsCheck {
                 workspace.stopAll(); NSApp.terminate(nil)
                 return
             }
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--codex-conversations-only") {
+                try CodexConversationChooserCheck.run()
+                workspace.stopAll(); NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--smoke-test"), ProcessInfo.processInfo.arguments.contains("--tab-context-only") {
                 workspace.newLocal()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-                try SessionTabContextMenuCheck.run(window: window, workspace: workspace)
+                for _ in 0..<(ProcessInfo.processInfo.arguments.contains("--tab-context-stress") ? 3 : 1) {
+                    try SessionTabDragCheck.run(workspace: workspace)
+                    try SessionTabContextMenuCheck.run(window: window, workspace: workspace)
+                }
                 workspace.stopAll(); NSApp.terminate(nil)
                 return
             }
@@ -67,6 +81,7 @@ final class WindowControlsCheck {
             try TmuxPrefixInputCheck.run()
             try KeyboardRepeatCheck.run()
             try TerminalInputStateCheck.run()
+            try TerminalContainerFocusCheck.run()
             try TerminalPasteCheck.run()
             try TerminalScrollCheck.run()
             try CodexReplayCheck.run()

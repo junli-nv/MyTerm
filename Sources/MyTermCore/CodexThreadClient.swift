@@ -86,12 +86,16 @@ public final class CodexThreadClient {
         guard let thread = result["thread"] as? [String: Any], thread["id"] as? String == id,
               let cwd = thread["cwd"] as? String,
               URL(fileURLWithPath: cwd).resolvingSymlinksInPath() == URL(fileURLWithPath: directory).resolvingSymlinksInPath() else {
-            throw ConfigurationError.invalid("该 Codex 对话不属于所选集群目录。")
+            throw ConfigurationError.invalid("该 Codex 对话的工作目录与记录不一致。")
         }
         let name = thread["name"] as? String
         guard name == nil || (name!.count <= 1024 && !name!.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })) else {
             throw ConfigurationError.invalid("Codex 返回了无效的会话信息。")
         }
         return name
+    }
+    public func rename(_ id: String, directory: String, name: String) throws {
+        _ = try read(id, directory: directory)
+        _ = try call("thread/name/set", params: ["threadId": id, "name": try CodexClusterCatalog.validatedName(name)])
     }
 }

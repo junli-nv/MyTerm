@@ -22,10 +22,11 @@ import termios
 import threading
 import time
 import uuid
+from codex_fixture_cleanup import stop_fixture
 
 binary = pathlib.Path(sys.argv[1]).resolve() / "Contents/MacOS/MyTerm"
 display_check = "--display-check" in sys.argv[2:]
-codex = shutil.which("codex")
+codex = shutil.which(os.environ.get("MYTERM_TEST_CODEX", "codex"))
 assert codex, "Codex CLI required"
 with tempfile.TemporaryDirectory(prefix="myterm-resume-fixture-") as directory:
     root = pathlib.Path(directory)
@@ -78,9 +79,9 @@ for line in sys.stdin:
             self.send_response(503); self.end_headers()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
-    args = json.loads(subprocess.check_output([str(binary), "--smoke-test", "--codex-launch-arguments", str(helper), "--codex-scoped-check", "--codex-resume"], text=True))
-    assert args[-2:] == ["resume", "--all"]
-    # Explicit ID exercises the same resume operation after the interactive picker.
+    args = json.loads(subprocess.check_output([str(binary), "--smoke-test", "--codex-launch-arguments", str(helper), "--codex-scoped-check", "--codex-thread-id", thread, "--codex-project-directory", str(root)], text=True))
+    assert args[-2:] == ["resume", thread] and "--all" not in args
+    # Exercise the explicit selected-thread production resume path.
     args = args[:-2] + ["-c", 'model_provider="fixture"', "-c", 'model="fixture-model"', "-c",
         'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:' + str(server.server_port) + '/v1",env_key="OPENAI_API_KEY",wire_api="responses"}', "resume", thread]
     if display_check:
@@ -156,11 +157,7 @@ for line in sys.stdin:
         assert not any(method == "POST" for method, _ in requests), "Resume unexpectedly requested inference"
         print("PASS: real Codex resumes synthetic history and initializes MCP with fresh association; no model requests")
     finally:
-        if process and process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
-            try: process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL); process.wait()
+        stop_fixture(process)
         os.close(master)
         if slave >= 0: os.close(slave)
         subprocess.run([codex, "app-server", "daemon", "stop"], env=env,

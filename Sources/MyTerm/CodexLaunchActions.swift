@@ -4,12 +4,13 @@ import SwiftUI
 /// Native dialog actions retain standard Escape/Return behavior and a fixed hit area.
 struct CodexLaunchActions: NSViewRepresentable {
     let enabled: Bool
+    var title = "确认并启动"
     let cancel: () -> Void
     let launch: () -> Void
     func makeNSView(context: Context) -> CodexLaunchActionRow { CodexLaunchActionRow() }
     func updateNSView(_ view: CodexLaunchActionRow, context: Context) {
         view.cancelButton.title = L10n.text("取消")
-        view.launchButton.title = L10n.text("确认并启动")
+        view.launchButton.title = L10n.text(title)
         view.launchButton.isEnabled = enabled
         view.onCancel = cancel; view.onLaunch = launch
     }

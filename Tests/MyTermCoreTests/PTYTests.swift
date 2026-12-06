@@ -1,6 +1,7 @@
 import Foundation
 import SwiftTerm
 import Darwin
+import Dispatch
 import MyTermCore
 
 final class PTYTests {
@@ -11,12 +12,13 @@ final class PTYTests {
         var matched = false
         var outputAtExit = ""
         var exitCount = 0
+        var terminationStatus: Int32?
         init(outputReceived: CheckExpectation, terminated: CheckExpectation) {
             self.outputReceived = outputReceived
             self.terminated = terminated
         }
         func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
-            outputAtExit = output; exitCount += 1; terminated.fulfill()
+            outputAtExit = output; exitCount += 1; terminationStatus = exitCode; terminated.fulfill()
         }
         func dataReceived(slice: ArraySlice<UInt8>) {
             output += String(decoding: slice, as: UTF8.self)
@@ -61,6 +63,58 @@ final class PTYTests {
         }
         checkEqual(kill(pid, 0), -1)
         checkEqual(errno, ESRCH)
+    }
+
+    private func cancelExitNotification(_ process: LocalProcess) {
+        guard let field = Mirror(reflecting: process).children.first(where: { $0.label == "childMonitor" }),
+              let monitor = Mirror(reflecting: field.value).children.first?.value as? DispatchSourceProcess else {
+            fail("Could not inject a missing process-exit notification")
+        }
+        monitor.cancel()
+    }
+
+    private func checkCancelledEOFRetryIsolation() {
+        let probe = Probe(outputReceived: CheckExpectation(), terminated: CheckExpectation())
+        probe.matched = true
+        let process = LocalProcess(delegate: probe)
+        process.startProcess(executable: URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path,
+                             args: ["--pty-detach-before-exit"])
+        let oldPID = process.shellPid
+        cancelExitNotification(process)
+        let deadline = Date().addingTimeInterval(2)
+        while process.childfd != -1 && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        checkEqual(process.childfd, -1); checkEqual(process.shellPid, oldPID); checkEqual(probe.exitCount, 0)
+        process.terminate(); ChildProcessCleanup.reap(oldPID)
+        probe.output = ""
+        process.startProcess(executable: "/bin/bash", args: ["--noprofile", "--norc", "-c", "printf READY; /bin/sleep 0.3; printf END; exit 3"])
+        let currentPID = process.shellPid
+        RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+        checkEqual(process.shellPid, currentPID); checkEqual(process.running, true)
+        wait(for: [probe.terminated], timeout: 3)
+        checkEqual(probe.outputAtExit, "READYEND"); checkEqual(probe.terminationStatus, 3 << 8)
+        checkEqual(probe.exitCount, 1); checkEqual(process.shellPid, 0); checkEqual(process.childfd, -1)
+    }
+
+    func testExitAfterLostProcessNotification() {
+        let probe = Probe(outputReceived: CheckExpectation(), terminated: CheckExpectation(description: "exit after missing process event"))
+        probe.matched = true
+        let process = LocalProcess(delegate: probe)
+        process.startProcess(executable: "/bin/bash", args: ["--noprofile", "--norc", "-c",
+            "printf END; exec </dev/null >/dev/null 2>&1; /bin/sleep 0.2; exit 7"])
+        let pid = process.shellPid
+        // Fault injection: simulate a lost one-shot process notification without
+        // introducing a production test switch. Renaming/removing the monitor
+        // requires updating this check, never silently skipping it.
+        cancelExitNotification(process)
+        wait(for: [probe.terminated], timeout: 3)
+        checkEqual(probe.outputAtExit, "END")
+        checkEqual(probe.exitCount, 1)
+        checkEqual(probe.terminationStatus, 7 << 8)
+        checkEqual(process.shellPid, 0); checkEqual(process.childfd, -1)
+        checkEqual(waitpid(pid, nil, WNOHANG), -1); checkEqual(errno, ECHILD)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        checkEqual(probe.exitCount, 1)
+        checkCancelledEOFRetryIsolation()
     }
 
     func testRetainedExitResources() {

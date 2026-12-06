@@ -5,10 +5,14 @@ import MyTermCore
 @main
 struct MyTermApp {
     static func main() {
+        func option(_ flag: String) -> String? {
+            guard let index = CommandLine.arguments.firstIndex(of: flag), CommandLine.arguments.indices.contains(index + 1) else { return nil }
+            return CommandLine.arguments[index + 1]
+        }
         if CommandLine.arguments.contains("--smoke-test"),
            let index = CommandLine.arguments.firstIndex(of: "--codex-launch-arguments"),
            CommandLine.arguments.indices.contains(index + 1),
-           let args = try? CodexConnection.launchArguments(appExecutable: CommandLine.arguments[index + 1], localDirectory: CommandLine.arguments.contains("--codex-local-work") ? FileManager.default.temporaryDirectory.path : nil, association: CommandLine.arguments.contains("--codex-scoped-check") ? UUID(uuidString: "11111111-2222-3333-4444-555555555555") : nil, resume: CommandLine.arguments.contains("--codex-resume")),
+           let args = try? CodexConnection.launchArguments(appExecutable: CommandLine.arguments[index + 1], localDirectory: CommandLine.arguments.contains("--codex-local-work") ? FileManager.default.temporaryDirectory.path : nil, association: CommandLine.arguments.contains("--codex-scoped-check") ? UUID(uuidString: "11111111-2222-3333-4444-555555555555") : nil, threadID: option("--codex-thread-id"), projectDirectory: option("--codex-project-directory")),
            let data = try? JSONSerialization.data(withJSONObject: args) {
             print(String(decoding: data, as: UTF8.self)); return
         }
@@ -522,6 +526,10 @@ struct TerminalPane: View {
     var isSplit = false
     var body: some View {
         VStack(spacing: 0) {
+            if let bridge = session.codexExecutionBridge, let target = session.codexTargetSessionID,
+               let workspace = bridge.connectionWorkspace {
+                CodexTargetBanner(workspace: workspace, targetID: target)
+            }
             HSplitView {
                 TerminalSurface(session: session, isFocused: isFocused)
                     .frame(minWidth: 220)

@@ -3,10 +3,13 @@
 import os
 import pathlib
 import subprocess
+import shutil
 import sys
 from desktop_session import desktop_block_reason
 
 app = pathlib.Path(sys.argv[1]).resolve()
+os.environ.setdefault("MYTERM_TEST_CODEX", "/opt/homebrew/bin/codex" if pathlib.Path("/opt/homebrew/bin/codex").is_file() else shutil.which("codex") or "codex")
+subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("codex-fixture-cleanup-check.py"))], check=True)
 if reason := desktop_block_reason():
     print(f"BLOCKED: {reason}", flush=True)
     raise SystemExit(2)
