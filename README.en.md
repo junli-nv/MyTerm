@@ -372,6 +372,8 @@ Jump hosts support custom names in Settings → Jump Host Manager and the SSH ed
 
 In the SSH editor, Choose Existing Jump Host appends a saved hop; Change Jump Host replaces one. Multiple hops retain their order; save a separate profile when edits should affect only one session.
 
+**Jump-server requirements:** each hop must permit TCP forwarding, commonly `AllowTcpForwarding yes`. Other server/key restrictions may still deny it. Check network reachability, DNS and authentication per hop; successful login alone does not prove forwarding. See [SSH jump-host requirements and troubleshooting](docs/SSH-JUMP-HOSTS.en.md).
+
 Test Connection appears above the reference list and verifies real SSH connectivity and authentication, either directly or via a referencing session’s preceding hops and proxy. It executes no remote commands and supports Windows and forwarding-only jump hosts. It times out after 45 seconds and can be cancelled. It changes no remote files. Success does not guarantee TCP forwarding permission or reachability of subsequent targets. Failure details appear in the window.
 
 ## Configuration and backups
