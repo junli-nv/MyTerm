@@ -319,16 +319,14 @@ class MouseTerminalView: LocalProcessTerminalView {
         onPaneFocus?()
         progressiveDoubleClickSelection = true
         singleClickSelectsWhitespaceWord = preferences.textSelectionMode == .singleClickWord
+        preferLocalDragSelection = preferences.preferLocalDragSelection
         selection.allowCoordinateSelection = getTerminal().isDisplayBufferAlternate && !usesApplicationScrolling
         super.mouseDown(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
-        // Mouse-aware remote applications own ordinary left clicks; Shift selects locally.
-        let remoteMouse = allowMouseReporting && getTerminal().mouseMode != .off
-            && !event.modifierFlags.contains(.shift)
-        guard preferences.copyOnSelection, !remoteMouse,
+        guard preferences.copyOnSelection, mouseUpAllowsLocalCopy,
               selection.active, !selection.getSelectedText().isEmpty else { return }
         copy(self)
     }

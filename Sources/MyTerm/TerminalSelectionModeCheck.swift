@@ -27,10 +27,10 @@ enum TerminalSelectionModeCheck {
         }
     }
     private static func event(_ view: RecordingTerminal, _ type: NSEvent.EventType, col: Int, row: Int = 0,
-                              count: Int = 1, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+                              count: Int = 1, flags: NSEvent.ModifierFlags = [], offsetX: CGFloat = 0) -> NSEvent {
         let cellWidth = view.measuredCellWidth
         let height = view.getOptimalFrameSize().height / CGFloat(view.getTerminal().rows)
-        let point = view.convert(NSPoint(x: cellWidth * (CGFloat(col) + 0.5),
+        let point = view.convert(NSPoint(x: cellWidth * (CGFloat(col) + 0.5) + offsetX,
             y: view.frame.height - height * (CGFloat(row) + 0.5)), to: nil)
         return NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: 0,
             windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
@@ -59,6 +59,7 @@ enum TerminalSelectionModeCheck {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = MousePreferences(defaults: defaults)
+        try preferredDrag(defaults: defaults)
         try require(preferences.textSelectionMode == .singleClickWord, "Upgrade/default must retain current policy")
         defaults.set("unknown-future-mode", forKey: "mouse.textSelectionMode")
         try require(MousePreferences(defaults: defaults).textSelectionMode == .singleClickWord, "Invalid saved mode must safely fall back")
@@ -131,5 +132,78 @@ enum TerminalSelectionModeCheck {
             }
         }
         print("PASS: selection policies: defaults/fallback/reload, live switches, single/double/repeat/quad, drag bounds and clipboard, Shift, copy toggle, remote mouse protocols and wrapped tokens/rows")
+    }
+
+    private static func preferredDrag(defaults: UserDefaults) throws {
+        let key = "mouse.preferLocalDragSelection"
+        let clipboard = NSPasteboard.general
+        for alternate in [false, true] {
+            for protocolMode in [1000, 1002, 1003] {
+                defaults.removeObject(forKey: key)
+                let view = RecordingTerminal(frame: NSRect(x: 0, y: 0, width: 700, height: 400))
+                let preferences = MousePreferences(defaults: defaults)
+                view.preferences = preferences
+                try require(!preferences.preferLocalDragSelection, "Missing preference must default to off")
+                // Built-in Codex uses this scrolling policy in its terminal view.
+                view.usesApplicationScrolling = alternate
+                view.configureGrid()
+                view.feed(text: (alternate ? "\u{1b}[?1049h" : "") + "alpha-beta next\u{1b}[?\(protocolMode)h\u{1b}[?1006h")
+                func drag(from start: Int, to end: Int, flags: NSEvent.ModifierFlags = []) {
+                    view.mouseDown(with: event(view, .leftMouseDown, col: start, flags: flags))
+                    view.mouseDragged(with: event(view, .leftMouseDragged, col: end, flags: flags))
+                    view.mouseUp(with: event(view, .leftMouseUp, col: end, flags: flags))
+                }
+                clipboard.clearContents()
+                clipboard.setString("sentinel", forType: .string)
+                drag(from: 2, to: 7)
+                try require(!view.selection.active && !view.bytes.isEmpty && clipboard.string(forType: .string) == "sentinel",
+                            "Default drag must stay with the application")
+                view.bytes = []
+                click(view, col: 2)
+                let clickBytes = view.bytes
+                try require(!clickBytes.isEmpty, "Application click must emit reports")
+                let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)!
+                let point = event(view, .leftMouseDown, col: 3, row: 1).locationInWindow
+                wheel.location = point
+                let wheelEvent = NSEvent(cgEvent: wheel)!
+                view.bytes = []
+                view.scrollWheel(with: wheelEvent)
+                let wheelBytes = view.bytes
+                try require(!wheelBytes.isEmpty, "Application scrolling must emit reports")
+
+                preferences.preferLocalDragSelection = true
+                try require(MousePreferences(defaults: defaults).preferLocalDragSelection, "Enabled preference must survive reload")
+                view.bytes = []
+                drag(from: 2, to: 7)
+                try require(view.selection.getSelectedText() == "pha-b" && clipboard.string(forType: .string) == "pha-b" && view.bytes.isEmpty,
+                            "Preferred drag must select exact characters and copy without any application input")
+                view.mouseDown(with: event(view, .leftMouseDown, col: 2))
+                try require(view.bytes.isEmpty, "Preferred policy cannot deliver the press before classifying it")
+                view.mouseDragged(with: event(view, .leftMouseDragged, col: 2, offsetX: 1))
+                view.mouseUp(with: event(view, .leftMouseUp, col: 2))
+                try require(view.bytes == clickBytes && clipboard.string(forType: .string) == "pha-b",
+                            "Preferred drag must preserve application click reports without copying a stale range")
+                view.bytes = []
+                view.scrollWheel(with: wheelEvent)
+                try require(view.bytes == wheelBytes, "Preferred drag must preserve application wheel reports")
+                view.bytes = []
+                view.preferences.copyOnSelection = false
+                drag(from: 8, to: 3)
+                try require(view.selection.getSelectedText() == "ha-be" && clipboard.string(forType: .string) == "pha-b" && view.bytes.isEmpty,
+                            "Reverse preferred drag must obey the automatic-copy switch")
+                view.preferences.copyOnSelection = true
+                view.selection.selectNone()
+                drag(from: 2, to: 7, flags: .shift)
+                try require(view.selection.getSelectedText() == "pha-b" && clipboard.string(forType: .string) == "pha-b" && view.bytes.isEmpty,
+                            "Shift drag must continue selecting locally")
+                view.mouseDown(with: event(view, .leftMouseDown, col: 2))
+                view.feed(text: alternate ? "\u{1b}[?1049l" : "\u{1b}[?1049h")
+                view.mouseDragged(with: event(view, .leftMouseDragged, col: 7))
+                view.mouseUp(with: event(view, .leftMouseUp, col: 7))
+                try require(!view.selection.active && clipboard.string(forType: .string) == "pha-b" && view.bytes.isEmpty,
+                            "Switching screen buffers must cancel a pending drag without reporting a partial click")
+            }
+        }
+        print("PASS: preferred drag: default and opt-in, exact selection and clipboard, application click and wheel reports, Shift and Codex scrolling policy")
     }
 }

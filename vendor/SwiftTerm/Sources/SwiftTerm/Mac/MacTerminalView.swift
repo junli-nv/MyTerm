@@ -1141,6 +1141,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     open func bufferActivated(source: Terminal) {
         scrollAccumulator = 0
         scrollRoute = nil
+        if preferredDragGesture != nil {
+            preferredDragGesture = .cancelled
+            stopSelectionAutoScrollTimer()
+        }
         // Coordinates from another screen buffer must not select unrelated text.
         selection.selectNone()
         updateScroller ()
@@ -1188,6 +1192,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// terminal if it has requested the data.   This poses a problem for selection, so users
     /// need a way of toggling this behavior.
     public var allowMouseReporting: Bool = true
+
+    /// Delays an unmodified application mouse press until it resolves as a click.
+    /// A left drag instead uses the terminal's existing character selection path.
+    public var preferLocalDragSelection = false
+
+    /// Whether the most recent left release can copy a local selection.
+    public private(set) var mouseUpAllowsLocalCopy = false
 
     /// Controls how link tracking resolves hovered links:
     /// `.explicit` = OSC 8 only, `.implicit` = explicit + implicit fallback, `.none` = off.
@@ -2917,15 +2928,32 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     private var resetClickProgressionOnNextPress = false
     private var expandTokenOnDoubleClick = false
 
+    private enum PreferredDragGesture {
+        case pending(press: NSEvent, mode: Terminal.MouseMode)
+        case selecting
+        case cancelled
+    }
+
+    private var preferredDragGesture: PreferredDragGesture?
+
     open override func mouseDown(with event: NSEvent) {
         pendingSemanticClick?.cancel()
         pendingSemanticClick = nil
         didSelectionDrag = false
+        preferredDragGesture = nil
         pointerPressSnapshot = SemanticPromptPointerSnapshot(
             selectionWasActive: selection.active,
             didDrag: false,
             clickCount: event.clickCount,
             pressWasSemanticEligible: false)
+        if preferLocalDragSelection, allowMouseReporting, terminal.mouseMode != .off,
+           event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty {
+            // Sending the press now could move the application's cursor before
+            // we know whether this gesture is a local drag.
+            preferredDragGesture = .pending(press: event, mode: terminal.mouseMode)
+            expandTokenOnDoubleClick = false
+            return
+        }
         if allowMouseReporting && !shiftBypassesMouseReporting(for: event) && terminal.mouseMode.sendButtonPress() {
             expandTokenOnDoubleClick = false
             sharedMouseEvent(with: event)
@@ -2988,6 +3016,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     var didSelectionDrag: Bool = false
     
     open override func mouseUp(with event: NSEvent) {
+        let preferredGesture = preferredDragGesture
+        preferredDragGesture = nil
+        mouseUpAllowsLocalCopy = !allowMouseReporting || terminal.mouseMode == .off || shiftBypassesMouseReporting(for: event)
         defer {
             if event.clickCount == 1 && !didSelectionDrag && !selection.hasSelectionRange {
                 selection.active = false
@@ -3000,9 +3031,29 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         lastSelectionDragPoint = nil
         let hit = calculateMouseHit(with: event).grid
         updateHoverLink(at: hit, commandOverride: commandActive || event.modifierFlags.contains(.command))
+        let deferredPress: NSEvent?
+        switch preferredGesture {
+        case .selecting:
+            mouseUpAllowsLocalCopy = true
+            return
+        case .cancelled:
+            mouseUpAllowsLocalCopy = false
+            return
+        case let .pending(press, mode):
+            mouseUpAllowsLocalCopy = false
+            guard allowMouseReporting, terminal.mouseMode == mode else { return }
+            deferredPress = press
+        case nil:
+            deferredPress = nil
+        }
         if !didSelectionDrag,
            let result = linkForClick(at: hit, hasCommandModifier: event.modifierFlags.contains(.command)) {
             terminalDelegate?.requestOpenLink(source: self, link: result.link, params: result.params)
+            return
+        }
+        if let deferredPress {
+            if terminal.mouseMode.sendButtonPress() { sharedMouseEvent(with: deferredPress) }
+            sharedMouseEvent(with: event)
             return
         }
         if allowMouseReporting && !shiftBypassesMouseReporting(for: event) && terminal.mouseMode.sendButtonRelease() {
@@ -3069,7 +3120,24 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         let displayBuffer = terminal.displayBuffer
         let mouseHit = calculateMouseHit(with: event)
         let hit = mouseHit.grid
-        if allowMouseReporting && !shiftBypassesMouseReporting(for: event) {
+        let selectingPreferredDrag: Bool
+        switch preferredDragGesture {
+        case let .pending(press, _):
+            let start = press.locationInWindow
+            let current = event.locationInWindow
+            guard max(abs(current.x - start.x), abs(current.y - start.y)) >= 3 else { return }
+            let anchor = calculateMouseHit(with: press).grid
+            selection.startSelection(row: anchor.row - displayBuffer.yDisp, col: anchor.col)
+            preferredDragGesture = .selecting
+            selectingPreferredDrag = true
+        case .selecting:
+            selectingPreferredDrag = true
+        case .cancelled:
+            return
+        case nil:
+            selectingPreferredDrag = false
+        }
+        if !selectingPreferredDrag && allowMouseReporting && !shiftBypassesMouseReporting(for: event) {
             if terminal.mouseMode.sendButtonTracking() {
                 let flags = encodeMouseEvent(with: event)
                 let screenRow = max (0, min (displayBuffer.rows - 1, hit.row - displayBuffer.yDisp))

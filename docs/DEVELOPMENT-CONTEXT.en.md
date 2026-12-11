@@ -307,3 +307,7 @@ The user subsequently explicitly requested a push and new Release. Publication o
 ## 2026-12-07: jump-server requirements
 
 The user requested server-side jump prerequisites. This iteration changes Chinese/English documentation only, without UI, code or installer changes. README links to the bilingual SSH-JUMP-HOSTS guide covering per-hop networking/authentication, forwarding restrictions, effective server settings and troubleshooting. Clarify that Test Connection does not guarantee onward forwarding and forwarding-only jumps need no shell, agent forwarding or root login. Checked against official OpenSSH documentation and current probe code. No user server settings are changed; no push or publication is inferred.
+
+## 2026-12-11: optional terminal selection on left drag (3.5.6)
+
+Implementation followed approval of the Settings prototype. The preference defaults off, applies to the next gesture, and persists in preferences and backups. With mouse reporting active, hold an unmodified left press until it resolves as a click or a drag. On click release, send the protocol reports together. A drag across the threshold starts local character selection at the press. Screen-buffer changes cancel a pending gesture. The existing copy-on-selection preference controls the clipboard. Vim, tmux, built-in Codex, and shell-launched Codex use the same drag policy. Preserve existing wheel routing and modified gestures. The user guide also documents Vim’s `:set mouse=`.

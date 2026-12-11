@@ -5,6 +5,12 @@
 
 These English summaries cover the archived release notes; they are not full translations. Each entry links to the original detailed record, which may be Chinese or bilingual. Historical defaults, limitations and validation results apply only to that release. See the [current user guide](README.en.md) for present behavior. Source tags and these records remain available after old release binaries are removed.
 
+<a id="version-3.5.6"></a>
+
+# MyTerm 3.5.6
+
+Add optional terminal selection on left drag for mouse-aware programs including Vim, tmux and Codex. [Release notes](packaging/RELEASE-NOTES-3.5.6.md)
+
 <a id="version-3.5.5"></a>
 
 # MyTerm 3.5.5

@@ -16,6 +16,7 @@
 | 坐标重绘的短行、窗格／表格边框、不同样式状态行 | `TerminalSelectionCheck`：不得合并独立行 | 无边框窗格与相同样式仍有歧义；兜底只用于明确的选词／逻辑行选择 |
 | 22 种渲染后的分隔符：ASCII 空格／制表符、Unicode 间隔字符（含不换行／欧甘／数字／en／em／细／发丝／数学／全角空格）、盲文空白与韩文填充字符 | `TerminalSelectionCheck`：检查渲染后的左右词、空白格及宽字符续格 | 字体相关的字形差异；不可见格式控制符不自动视为分隔符 |
 | 中文、宽字符、emoji 连接符／字素 | `TerminalCopyCheck`、`TerminalSelectionCheck` | 未穷举全部 Unicode、字体及组合序列 |
+| 左键拖动优先划选终端文本 | `TerminalSelectionModeCheck`：默认关闭、偏好重载、实时应用、普通／备用屏幕及内置 Codex 滚动策略、三种鼠标报告模式、正反向精确选区和剪贴板、自动复制关闭、Shift、轻微移动仍发送完整点击、滚轮字节一致、切换屏幕取消手势；`BackupRateTests` 检查备份往返 | 真实 Vim/tmux/Codex 配置、实体鼠标和触摸板仍须现场验证 |
 | 远端鼠标所有权／Shift 本地选择 | `TerminalCopyCheck`、`TerminalPasteCheck` | 各远端 TUI 的所有鼠标协议 |
 | 自动复制开关、右键粘贴开关、Shift 菜单、持久化 | `MouseInteractionCheck`、`TerminalPasteCheck`；接入共用 Release／DMG 检查，原先部分仅 Debug | 实际应用切换及首次事件交付 |
 | 禁用终端响铃 | `MouseInteractionCheck`：默认值与偏好重载 | 实际声音仍需按设备／系统音量人工确认 |

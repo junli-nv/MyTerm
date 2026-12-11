@@ -50,3 +50,5 @@ The ANSI bright-bold mapping promotes only indices 0–7 for bold text. Explicit
 
 - PTY 退出通知补偿：EOF 主动执行非阻塞 waitpid；EOF 或退出事件尚不可回收时，仅保留一个绑定 launch/PID 的短重试，普通活动 PTY 不轮询。回收、显式终止和析构取消重试；保持数据先于单次退出回调、原始退出状态及 PID/FD 所有权。
 - PTY exit recovery: EOF also performs nonblocking waitpid. Only EOF/an exit event which is not waitable yet arms one launch/PID-bound retry; ordinary active PTYs are not polled. Reaping, explicit termination and deinit cancel retries, preserving output-before-single-exit callback, status and PID/FD ownership.
+
+- macOS hosts can opt into local character selection on an unmodified left drag during mouse reporting. Defer the press until click release or the drag threshold. A local drag emits no button reports. Buffer activation cancels the pending gesture, and the host can query whether the release allows local copying. macOS 宿主可选择在鼠标报告开启时优先处理普通左键拖选。等松开或越过拖动阈值后再决定是否发送按键报告，换屏取消手势，宿主可查询松开事件是否允许本地复制。

@@ -257,6 +257,9 @@
 "退出 MyTerm" = "Quit MyTerm";
 "选中会话" = "Select Session";
 "选中文本后自动复制" = "Copy selected text automatically";
+"左键拖动优先划选终端文本" = "Prefer terminal selection on left drag";
+"默认关闭。开启后，Vim、tmux、Codex 等程序启用鼠标报告时，也可以直接拖选。单击和滚动仍交给程序。程序原有的左键拖动操作会改为 MyTerm 划选。" = "Off by default. When enabled, drag to select even if Vim, tmux, or Codex has enabled mouse reporting. Clicks and scrolling still go to the program. MyTerm handles left drags.";
+"只想关闭 Vim 的鼠标支持，可运行 :set mouse=。长期生效可在 ~/.vimrc 写入 set mouse=。" = "To disable mouse support only in Vim, run :set mouse=. To make it permanent, add set mouse= to ~/.vimrc.";
 "选区背景" = "Selection background";
 "选择 Zmodem 发送文件…" = "Choose files to send with Zmodem…";
 "选择 Zmodem 接收目录…" = "Choose a Zmodem download folder…";

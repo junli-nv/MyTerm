@@ -19,6 +19,9 @@ final class MousePreferences: ObservableObject {
     @Published var copyOnSelection: Bool {
         didSet { defaults.set(copyOnSelection, forKey: "mouse.copyOnSelection") }
     }
+    @Published var preferLocalDragSelection: Bool {
+        didSet { defaults.set(preferLocalDragSelection, forKey: "mouse.preferLocalDragSelection") }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -28,6 +31,7 @@ final class MousePreferences: ObservableObject {
         disableBell = defaults.bool(forKey: "terminal.disableBell")
         rightClickPastes = defaults.bool(forKey: "mouse.rightClickPastes")
         copyOnSelection = defaults.bool(forKey: "mouse.copyOnSelection")
+        preferLocalDragSelection = defaults.bool(forKey: "mouse.preferLocalDragSelection")
     }
 }
 
@@ -112,6 +116,19 @@ private struct MouseSettingsView: View {
             Text(L10n.text(preferences.textSelectionMode.detail))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle("选中文本后自动复制", isOn: $preferences.copyOnSelection)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("左键拖动优先划选终端文本", isOn: $preferences.preferLocalDragSelection)
+                    .accessibilityIdentifier("terminal.preferLocalDragSelection")
+                Text("默认关闭。开启后，Vim、tmux、Codex 等程序启用鼠标报告时，也可以直接拖选。单击和滚动仍交给程序。程序原有的左键拖动操作会改为 MyTerm 划选。")
+                    .font(.callout).foregroundStyle(.secondary)
+                Text("只想关闭 Vim 的鼠标支持，可运行 :set mouse=。长期生效可在 ~/.vimrc 写入 set mouse=。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.23)).allowsHitTesting(false))
             Toggle("右键直接粘贴", isOn: $preferences.rightClickPastes)
             Text("开启后，按住 Shift 再右键仍可打开菜单。\n⌘C 复制、⌘V 粘贴始终可用。")
                 .font(.callout).foregroundStyle(.secondary)
