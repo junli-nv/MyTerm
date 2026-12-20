@@ -8,6 +8,17 @@ enum SSHDisconnectCheck {
         func require(_ value: Bool, _ message: String) throws {
             if !value { throw ConfigurationError.invalid("SSH disconnect: " + message) }
         }
+        let context = try SSHLaunchContext(server: Server(host: "test.invalid"))
+        var displayed = ""
+        guard let diagnostic = SSHLoginDiagnostics(directory: context.directory, display: { displayed += $0 }) else {
+            throw ConfigurationError.invalid("Missing SSH diagnostics FIFO")
+        }
+        let writer = try FileHandle(forWritingTo: URL(fileURLWithPath: diagnostic.path))
+        try writer.write(contentsOf: Data("Permission denied (publickey,password).\n".utf8))
+        try require(!diagnostic.exhaustedKeyAttempts() && displayed.contains("Permission denied"), "Unexpected password retry")
+        try writer.write(contentsOf: Data("Received disconnect from 127.0.0.1 port 22:2: Too many authentication failures\r\n".utf8))
+        try writer.close()
+        try require(diagnostic.exhaustedKeyAttempts(), "Missed SSH authentication limit")
         let session = TerminalSession(label: "Disconnect check", executable: "/usr/bin/ssh", arguments: [])
         let view = session.terminal
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)

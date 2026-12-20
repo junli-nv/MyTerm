@@ -50,6 +50,21 @@ final class CredentialTests {
         try memory.authenticated()
         checkEqual(try SSHPasswordMemory(server: server, store: store).cached(prompt), "replacement")
         checkEqual(store.values.count, 1)
+        let inherited = Server(host: "target.test")
+        let inferredStore = MemoryPasswordStore()
+        let originalPrompt = try SSHPasswordMemory(server: inherited, store: inferredStore)
+        originalPrompt.submitted("old", prompt: alternate, remember: true)
+        try originalPrompt.authenticated()
+        let originalKeys = Set(inferredStore.values.keys)
+        let implicit = try SSHPasswordMemory(server: inherited, store: inferredStore)
+        checkEqual(try implicit.cached(prompt), "old")
+        checkEqual(try implicit.cached(alternate), nil)
+        implicit.submitted("new", prompt: alternate, remember: true)
+        try implicit.authenticated()
+        checkEqual(Set(inferredStore.values.keys), originalKeys)
+        let fresh = try SSHPasswordMemory(server: inherited, store: inferredStore)
+        checkEqual(try fresh.cached("other@target.test's password:"), nil)
+        checkEqual(try fresh.cached(prompt), "new")
         var keyed = server; keyed.authentication = .key
         checkEqual(try SSHPasswordMemory(server: keyed, store: store).cached(prompt), nil)
         var ambiguous = server
@@ -63,9 +78,16 @@ final class CredentialTests {
         // Cancelling or declining to remember a replacement must not store it.
         let cancelled = try SSHPasswordMemory(server: server, store: store)
         _ = try cancelled.cached(prompt); _ = try cancelled.cached(prompt)
+        checkEqual(try store.read(account), "replacement") // A repeated prompt is not permission to delete.
         cancelled.submitted("not-remembered", prompt: prompt, remember: false)
         try cancelled.authenticated()
-        checkEqual(try store.read(account), nil)
+        checkEqual(try store.read(account), "replacement")
+        let failed = try SSHPasswordMemory(server: server, store: store)
+        _ = try failed.cached(prompt)
+        failed.submitted("wrong", prompt: alternate, remember: true)
+        failed.discard()
+        checkEqual(try store.read(account), "replacement")
+        checkEqual(store.values, [account: "replacement", try SSHPasswordMemory.destinationAccount(for: ambiguous): "never-offer-to-hop"])
     }
     private func sharedJumpPasswords() throws {
         let store = MemoryPasswordStore()
@@ -198,62 +220,72 @@ func realPasswordLogins(port: String, knownHosts: String, app: String) throws {
     let storage = URL(fileURLWithPath: "/tmp/myterm-password-db-\(UUID())")
     let store = SQLitePasswordStore(directory: storage)
     defer { try? FileManager.default.removeItem(at: storage) }
-    var server = Server(host: "127.0.0.1", user: "fixture", port: port)
-    server.authentication = .password
-    let preset = ProcessInfo.processInfo.environment["MYTERM_PASSWORD_PRESET"] == "1"
-    if preset { try store.save("fixture-before", account: SSHPasswordMemory.destinationAccount(for: server)) }
-    var manualCounts: [Int] = []
-    for phase in 0..<4 {
-        // Exercise real OpenSSH cached authentication after unrelated config edits.
-        server.name = "Edited fixture \(phase)"
-        server.compression = phase % 2 == 0
-        server.debugLogging = phase > 0
-        let directory = URL(fileURLWithPath: "/tmp/pw-test-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let memory = try SSHPasswordMemory(server: server, store: store)
-        let lock = NSLock(); var manual = 0; var handlerError: Error?
-        let channel = try AskpassChannel(path: directory.appendingPathComponent("auth").path) { request, reply in
-            do {
-                guard SSHPasswordMemory.isPassword(request.prompt) else { throw ConfigurationError.invalid("Unexpected SSH prompt in password fixture") }
-                if let cached = try memory.cached(request.prompt) { reply(cached); return }
-                lock.lock(); manual += 1; lock.unlock()
-                let value = phase < 2 ? "fixture-before" : "fixture-after"
-                memory.submitted(value, prompt: request.prompt, remember: true)
-                reply(value)
-            } catch { lock.lock(); handlerError = error; lock.unlock(); reply(nil) }
-        }
-        defer { channel.stop() }
-        let process = Process(), output = Pipe(), errors = Pipe(), finished = DispatchSemaphore(value: 0)
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = ["-T", "-F", "/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\(knownHosts)"] + (try server.connectionArguments()) + ["--", server.host, "fixture"]
-        var environment = ProcessInfo.processInfo.environment
-        environment["SSH_ASKPASS"] = app; environment["SSH_ASKPASS_REQUIRE"] = "force"; environment["DISPLAY"] = "fixture:0"
-        environment["MYTERM_ASKPASS_SOCKET"] = channel.path; environment["MYTERM_ASKPASS_TOKEN"] = channel.token
-        process.environment = environment; process.standardInput = FileHandle.nullDevice
-        let heldInput = Pipe()
-        if environment["MYTERM_TRZSZ_CHECK"] == "1" {
-            process.executableURL = URL(fileURLWithPath: app).deletingLastPathComponent().appendingPathComponent("trzsz")
-            process.arguments = TrzszIntegration.arguments(sshArguments: process.arguments!)
-            process.standardInput = heldInput
-        }
-        process.standardOutput = output; process.standardError = errors
-        process.terminationHandler = { _ in finished.signal() }
-        try process.run(); try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
-        guard finished.wait(timeout: .now() + 20) == .success else { process.terminate(); throw ConfigurationError.invalid("Password login fixture timed out") }
-        lock.lock(); let failure = handlerError, count = manual; lock.unlock()
-        if let failure { throw failure }
-        guard process.terminationStatus == 0 else { throw ConfigurationError.invalid("Password login failed: \(String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))") }
-        let response = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
-        if environment["MYTERM_TRZSZ_CHECK"] == "1" {
-            // The inner PTY merges SSH diagnostics with command output.
-            guard response.contains("fixture-ok") else {
-                throw ConfigurationError.invalid("Missing password fixture response: \(String(reflecting: response))")
+    let root = URL(fileURLWithPath: knownHosts).deletingLastPathComponent()
+    for mode in [AuthenticationMode.password, .automatic] {
+        var server = Server(host: "127.0.0.1", user: "fixture", port: port, identityFile: root.appendingPathComponent("rejected").path)
+        server.authentication = mode
+        let account = try SSHPasswordMemory.destinationAccount(for: server)
+        let initialCount = try store.list().count
+        let preset = ProcessInfo.processInfo.environment["MYTERM_PASSWORD_PRESET"] == "1"
+        if preset { try store.save("fixture-before", account: SSHPasswordMemory.destinationAccount(for: server)) }
+        var manualCounts: [Int] = []
+        for phase in 0..<4 {
+            // Exercise real OpenSSH cached authentication after unrelated config edits.
+            server.name = "Edited fixture \(phase)"
+            server.compression = phase % 2 == 0
+            server.debugLogging = phase > 0
+            let directory = URL(fileURLWithPath: "/tmp/pw-test-\(UUID())")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let memory = try SSHPasswordMemory(server: server, store: store)
+            let lock = NSLock(); var manual = 0; var handlerError: Error?
+            let channel = try AskpassChannel(path: directory.appendingPathComponent("auth").path) { request, reply in
+                do {
+                    guard SSHPasswordMemory.isPassword(request.prompt) else { throw ConfigurationError.invalid("Unexpected SSH prompt in password fixture") }
+                    if let cached = try memory.cached(request.prompt) { reply(cached); return }
+                    lock.lock(); manual += 1; lock.unlock()
+                    let value = phase < 2 ? "fixture-before" : "fixture-after"
+                    memory.submitted(value, prompt: request.prompt, remember: true)
+                    reply(value)
+                } catch { lock.lock(); handlerError = error; lock.unlock(); reply(nil) }
             }
-        } else { checkEqual(response, "fixture-ok\n") }
-        try memory.authenticated(); manualCounts.append(count)
+            defer { channel.stop() }
+            let process = Process(), output = Pipe(), errors = Pipe(), finished = DispatchSemaphore(value: 0)
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            process.arguments = ["-T", "-F", root.appendingPathComponent("client.conf").path, "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\(knownHosts)"] + (try server.connectionArguments()) + ["--", server.host, "fixture"]
+            var environment = ProcessInfo.processInfo.environment
+            environment["SSH_ASKPASS"] = app; environment["SSH_ASKPASS_REQUIRE"] = "force"; environment["DISPLAY"] = "fixture:0"
+            environment["MYTERM_ASKPASS_SOCKET"] = channel.path; environment["MYTERM_ASKPASS_TOKEN"] = channel.token
+            process.environment = environment; process.standardInput = FileHandle.nullDevice
+            let heldInput = Pipe()
+            if environment["MYTERM_TRZSZ_CHECK"] == "1" {
+                process.executableURL = URL(fileURLWithPath: app).deletingLastPathComponent().appendingPathComponent("trzsz")
+                process.arguments = TrzszIntegration.arguments(sshArguments: process.arguments!)
+                process.standardInput = heldInput
+            }
+            process.standardOutput = output; process.standardError = errors
+            process.terminationHandler = { _ in finished.signal() }
+            try process.run(); try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close()
+            guard finished.wait(timeout: .now() + 20) == .success else { process.terminate(); throw ConfigurationError.invalid("Password login fixture timed out") }
+            lock.lock(); let failure = handlerError, count = manual; lock.unlock()
+            if let failure { throw failure }
+            guard process.terminationStatus == 0 else { throw ConfigurationError.invalid("Password login failed: \(String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))") }
+            let response = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+            if environment["MYTERM_TRZSZ_CHECK"] == "1" {
+                // The inner PTY merges SSH diagnostics with command output.
+                guard response.contains("fixture-ok") else {
+                    throw ConfigurationError.invalid("Missing password fixture response: \(String(reflecting: response))")
+                }
+            } else { checkEqual(response, "fixture-ok\n") }
+            if phase == 2 { checkEqual(try store.read(account), "fixture-before") }
+            try memory.authenticated(); manualCounts.append(count)
+            if phase == 0 { try store.rename(account, name: "Fixture name") }
+            checkEqual(try store.list().count, initialCount + 1)
+            checkEqual(try store.list().first(where: { $0.id == account })?.name, "Fixture name")
+            checkEqual(try store.read(account), phase < 2 ? "fixture-before" : "fixture-after")
+        }
+        checkEqual(manualCounts, [preset ? 0 : 1, 0, 1, 0])
     }
-    checkEqual(manualCounts, [preset ? 0 : 1, 0, 1, 0])
     print("PASS: real OpenSSH askpass + encrypted SQLite: first save, auto-login, rejected old password, update and auto-login")
 }
 

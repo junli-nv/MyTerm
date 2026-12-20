@@ -31,6 +31,7 @@ public final class SSHPasswordMemory {
     private let destinationAccount: String?
     private var labels: [String: String] = [:]
     private var attempted = Set<String>()
+    private var resolvedAccounts: [String: String] = [:]
     private var pending: [String: String] = [:]
     /// Connection identity only: presentation, forwarding and authentication-method
     /// edits must not orphan a saved password. Keep endpoints/routes isolated.
@@ -95,7 +96,23 @@ public final class SSHPasswordMemory {
               !(server.jumpServers ?? []).contains(where: { $0.user == server.user && $0.host == server.host }) else { return false }
         return destinationPrompts.contains(prompt.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+    // For a direct connection whose username comes from OpenSSH, the actual
+    // user must stay in the credential identity even if the prompt style changes.
+    private func inferredUserPrompts(_ prompt: String) -> [String] {
+        guard server.user.isEmpty, server.effectiveJumpHost == nil, server.authentication != .key else { return [] }
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint: String
+        if text.hasSuffix("'s password:") || text.hasSuffix("'s Password:") {
+            endpoint = String(text.dropLast("'s password:".count))
+        } else if text.hasPrefix("("), text.hasSuffix(") Password:") || text.hasSuffix(") password:") {
+            endpoint = String(text.dropFirst().dropLast(") Password:".count))
+        } else { return [] }
+        guard endpoint.hasSuffix("@" + server.host), endpoint.count > server.host.count + 1 else { return [] }
+        return [endpoint + "'s password:", endpoint + "'s Password:", "(" + endpoint + ") Password:", "(" + endpoint + ") password:"]
+    }
+
     private func account(_ prompt: String) -> String {
+        if let key = resolvedAccounts[prompt.trimmingCharacters(in: .whitespacesAndNewlines)] { return key }
         if let index = SSHJumpCredentials.matchingIndex(prompt: prompt, server: server),
            let shared = try? SSHJumpCredentials.account(server: server, index: index) { return shared }
         if matchesDestination(prompt), let destinationAccount { return destinationAccount }
@@ -107,10 +124,21 @@ public final class SSHPasswordMemory {
     public func wasAttempted(_ prompt: String) -> Bool { attempted.contains(account(prompt)) }
     public func cached(_ prompt: String) throws -> String? {
         guard Self.isPassword(prompt) else { return nil }
+        let variants = inferredUserPrompts(prompt)
+        if let canonical = variants.first, resolvedAccounts[canonical] == nil {
+            // Reuse an existing record in place, including its custom name.
+            var selected = scopedAccount(canonical)
+            for variant in variants {
+                let existing = scopedAccount(variant)
+                if try store.read(existing) != nil { selected = existing; break }
+            }
+            for variant in variants { resolvedAccounts[variant] = selected }
+        }
         let key = account(prompt)
         pending[key] = nil // A repeated challenge rejects the last candidate.
-        guard !attempted.contains(key) else { try store.invalidateCachedPassword(key); return nil }
-        attempted.insert(key)
+        // A second prompt can also be a method change. Retire the candidate
+        // for this connection only. A cancelled login must not destroy it.
+        guard attempted.insert(key).inserted else { return nil }
         return try store.read(key)
     }
     public func submitted(_ password: String, prompt: String, remember: Bool) {

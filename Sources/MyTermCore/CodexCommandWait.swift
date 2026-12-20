@@ -10,9 +10,11 @@ public enum CodexCommandWait {
         let deadline = now() + 20
         var value = try fetch()
         guard tool == "command_status" else { return value }
+        let initialReminder = value["soft_timeout_reached"] as? Bool
         let initialState = value["state"] as? String
         while ["running", "queued"].contains(value["state"] as? String ?? ""),
               value["state"] as? String == initialState,
+              value["soft_timeout_reached"] as? Bool == initialReminder,
               (value["output"] as? String ?? "").isEmpty,
               value["incomplete"] as? Bool != true,
               value["truncated"] as? Bool != true {

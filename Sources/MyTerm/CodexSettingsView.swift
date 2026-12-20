@@ -172,6 +172,8 @@ struct CodexSettingsView: View {
                 Text("启动时选择 SSH 会话、是否回溯已有输出和执行授权。确认后开启接入，成功创建分析标签后关闭本窗口；可再次打开此入口创建其他分析标签。")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
                 if !workspace.sessions.contains(where: { $0.server != nil }) { Text("当前没有 SSH 标签。请先打开需要分析的会话。").font(.caption) }
+                Divider()
+                SSHExecutionDefaults(bridge: bridge)
                 if !bridge.lastRead.isEmpty { Text(L10n.text("最近读取：") + bridge.lastRead).font(.caption) }
                 Divider()
                 Text("历史按设定范围分页读取；单页大小不限制总读取量。只能读取终端缓冲区仍保留的内容，达到行数或容量上限时明确提示截断。")
@@ -183,6 +185,8 @@ import MyTermCore
 
 
 final class CodexChooserState: ObservableObject {
+    @Published var inheritDefaults = true
+    @Published var customLimits = CodexExecutionLimits()
     @Published var presented = false
     @Published var selected: UUID?
     @Published var includeHistory = false

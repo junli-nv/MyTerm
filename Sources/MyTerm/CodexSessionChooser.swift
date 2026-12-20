@@ -9,6 +9,7 @@ struct CodexSessionChooser: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var bridge: CodexBridge
     @Environment(\.dismiss) private var dismiss
+    private var selectedLimits: CodexExecutionLimits { selection.inheritDefaults ? bridge.launchExecutionSettings : selection.customLimits }
     @StateObject private var clusters: CodexClusterModel
     @StateObject private var selection: CodexChooserState
     init(workspace: Workspace, bridge: CodexBridge, selection: CodexChooserState = CodexChooserState(), model: CodexClusterModel? = nil) {
@@ -48,6 +49,7 @@ struct CodexSessionChooser: View {
         }.frame(minWidth: 640, idealWidth: 780, maxWidth: .infinity, minHeight: 480, idealHeight: 720, maxHeight: .infinity)
             .environment(\.locale, language.locale)
             .onAppear {
+                selection.inheritDefaults = true; selection.customLimits = bridge.launchExecutionSettings
                 selection.selected = nil; selection.includeHistory = false; selection.execute = true
                 selection.resume = false; selection.conversationID = nil; selection.creating = false
                 selection.managing = false; selection.managementID = nil; selection.allConversations = false; selection.search = ""
@@ -103,14 +105,24 @@ struct CodexSessionChooser: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if selection.includeHistory { CodexHistoryLimits(bridge: bridge) }
             Toggle("允许执行 SSH 命令", isOn: $selection.execute)
-            if selection.execute { CodexExecutionSettings(limits: $bridge.launchExecutionSettings) }
+            if selection.execute {
+                Toggle(L10n.text("使用 SSH 执行默认设置"), isOn: $selection.inheritDefaults)
+                if !selection.inheritDefaults {
+                    Text(L10n.text("仅本次启动生效，不修改默认设置。")).font(.caption)
+                    CodexExecutionSettings(limits: $selection.customLimits)
+                } else {
+                    let limits = selectedLimits
+                    Text("\(limits.minutes) min · \(limits.commands) × \(limits.commandBytes) B · \(limits.softTimeoutSeconds) / \(limits.timeoutSeconds) s · \(limits.outputMiB) MiB · SFTP \(limits.transferTimeoutSeconds) s · " + L10n.text(limits.alwaysAllow ? "本会话始终允许" : "每条命令确认"))
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Text("默认启用命令执行；取消勾选可保持只读。请核对审批模式。独立通道不共享当前终端目录或 tmux 状态。")
                 .font(.caption).fixedSize(horizontal: false, vertical: true)
         }
     }
     private var canStart: Bool {
         target?.isRunning == true && !clusters.busy && !bridge.busy &&
-            (!selection.execute || (try? bridge.launchExecutionSettings.validate()) != nil) &&
+            (!selection.execute || (try? selectedLimits.validate()) != nil) &&
             (selection.resume ? record != nil && clusters.checks[record!.id] != .missing && !workspace.sessions.contains { $0.codexThreadID == record!.id } : selection.creating)
     }
     @ViewBuilder private var footer: some View {
@@ -159,7 +171,7 @@ struct CodexSessionChooser: View {
         guard canStart, let selected = target, let server = selected.sourceServer else { return }
         guard bridge.configurationIssue == nil else { bridge.message = bridge.configurationIssue ?? ""; return }
         if !bridge.enabled { bridge.start() }
-        let includeHistory = selection.includeHistory, execute = selection.execute, limits = bridge.launchExecutionSettings
+        let includeHistory = selection.includeHistory, execute = selection.execute, limits = selectedLimits
         let existing = selection.resume ? selection.conversationID : nil
         let binding = CodexSSHBinding(id: server.id, name: selected.label, host: server.host)
         bridge.checkLogin(loginIfNeeded: true, shouldContinue: { !clusters.cancelled && selected.isRunning && selection.selected == selected.id }) {

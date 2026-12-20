@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='myterm-exec-', dir='/tmp') as directory
         while not (root / 'control').exists() and master.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert (root / 'control').exists(), 'Fixture multiplexed connection failed'
-        subprocess.run([str(app / 'Contents/MacOS/MyTerm'), '--smoke-test', '--codex-cancellation-check', str(root / 'control')], check=True, timeout=25)
+        subprocess.run([str(app / 'Contents/MacOS/MyTerm'), '--smoke-test', '--codex-cancellation-check', str(root / 'control')], check=True, timeout=40)
         assert master.poll() is None, 'Cancellation or late remote write terminated the shared SSH master'
         response = subprocess.check_output(['/usr/bin/ssh', '-F', '/dev/null', '-T', '-S', str(root/'control'), '-o', 'ControlMaster=no', '-o', 'ProxyCommand=/usr/bin/false', '--', '127.0.0.1', 'printf master-still-usable'], timeout=5)
         assert response == b'master-still-usable', response

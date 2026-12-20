@@ -32,6 +32,10 @@ struct MyTermApp {
            let index = CommandLine.arguments.firstIndex(of: "--jump-probe-check"), CommandLine.arguments.indices.contains(index + 1) {
             JumpProbeCheck.run(path: CommandLine.arguments[index + 1]); return
         }
+        if CommandLine.arguments.contains("--smoke-test"), let port = option("--ssh-fallback-check") {
+            SSHFallbackCheck.run(port: port)
+            return
+        }
         // AppKit must see this before creating input contexts. Terminal programs
         // need held letters as repeated keys, not the macOS accent picker.
         // This is an application-domain preference; never change NSGlobalDomain.

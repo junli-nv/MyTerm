@@ -8,15 +8,39 @@ public struct CodexExecutionLimits: Codable, Equatable {
     public static let maximumOutputBytes = 8 * 1048576
     public var commandBytes: Int
     public var timeoutSeconds: Int
+    public var softTimeoutSeconds: Int
+    public var transferTimeoutSeconds: Int
     public var outputMiB: Int
     public var alwaysAllow: Bool
     public var outputBytes: Int { outputMiB * 1048576 }
-    public init(minutes: Int = 60, commands: Int = 300, commandBytes: Int = 4096,
-                timeoutSeconds: Int = 60, outputMiB: Int = 1, alwaysAllow: Bool = false) {
+    public init(minutes: Int = 60, commands: Int = 300, commandBytes: Int = 16384,
+                timeoutSeconds: Int = 600, outputMiB: Int = 4, alwaysAllow: Bool = false,
+                softTimeoutSeconds: Int? = nil, transferTimeoutSeconds: Int = 60) {
+        self.softTimeoutSeconds = softTimeoutSeconds ?? Self.reminder(timeoutSeconds)
+        self.transferTimeoutSeconds = transferTimeoutSeconds
         self.minutes = minutes; self.commands = commands; self.commandBytes = commandBytes
         self.timeoutSeconds = timeoutSeconds; self.outputMiB = outputMiB; self.alwaysAllow = alwaysAllow
     }
+    // One-second legacy caps leave no time for a reminder.
+    private static func reminder(_ cap: Int) -> Int { cap > 60 ? 60 : max(1, cap / 2) }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let hard = try values.decode(Int.self, forKey: .timeoutSeconds)
+        try self.init(minutes: values.decode(Int.self, forKey: .minutes),
+                      commands: values.decode(Int.self, forKey: .commands),
+                      commandBytes: values.decode(Int.self, forKey: .commandBytes),
+                      timeoutSeconds: hard, outputMiB: values.decode(Int.self, forKey: .outputMiB),
+                      alwaysAllow: values.decode(Bool.self, forKey: .alwaysAllow),
+                      softTimeoutSeconds: values.decodeIfPresent(Int.self, forKey: .softTimeoutSeconds),
+                      transferTimeoutSeconds: values.decodeIfPresent(Int.self, forKey: .transferTimeoutSeconds) ?? hard)
+    }
+
     public func validate() throws {
+        guard (1...3600).contains(transferTimeoutSeconds), softTimeoutSeconds > 0,
+              softTimeoutSeconds < timeoutSeconds || (timeoutSeconds == 1 && softTimeoutSeconds == 1) else {
+            throw ConfigurationError.invalid("Invalid reminder or file transfer timeout")
+        }
         guard (256...Self.maximumCommandBytes).contains(commandBytes), (1...3600).contains(timeoutSeconds), (1...8).contains(outputMiB) else {
             throw ConfigurationError.invalid("Command limits: 256–32768 UTF-8 bytes, 1–3600 seconds, 1–8 MiB output.")
         }
@@ -60,12 +84,23 @@ public final class CodexCommandProcess {
     private var truncated = false
     private var cancelled = false
     private var incompleteReason = ""
+    private var started = ProcessInfo.processInfo.systemUptime
+    private var ended: TimeInterval?
+    private let reminder: TimeInterval?
+    private let hardLimit: TimeInterval
+    private var timedOut = false
+    private var elapsed: TimeInterval { (ended ?? ProcessInfo.processInfo.systemUptime) - started }
+    private var reminderDue: Bool {
+        state == "running" && !cancelled && (reminder.map { $0 < hardLimit && elapsed >= $0 } ?? false)
+    }
     private let maximumOutputBytes: Int
-    public init(executable: String = "/usr/bin/ssh", arguments: [String], timeout: TimeInterval = 60, maximumOutputBytes: Int = 1048576) throws {
+    public init(executable: String = "/usr/bin/ssh", arguments: [String], timeout: TimeInterval = 60, maximumOutputBytes: Int = 1048576, softTimeout: TimeInterval? = nil) throws {
         guard timeout.isFinite, timeout > 0, timeout <= 3600,
               (1...CodexExecutionLimits.maximumOutputBytes).contains(maximumOutputBytes) else {
             throw ConfigurationError.invalid("Invalid command process limits")
         }
+        reminder = softTimeout
+        hardLimit = timeout
         self.maximumOutputBytes = maximumOutputBytes
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8"]
@@ -73,6 +108,7 @@ public final class CodexCommandProcess {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe; process.standardError = pipe
         try process.run()
+        started = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global().async { [self] in
             let drainError = CodexCommandOutput.drain(pipe, process: process, cancelled: {
                 lock.lock(); defer { lock.unlock() }; return cancelled
@@ -85,7 +121,7 @@ public final class CodexCommandProcess {
             }
             // Output draining also observes local process exit. An SSH master
             // holding stdout must not delay this client's terminal state.
-            lock.lock(); exitCode = process.terminationStatus
+            lock.lock(); ended = ProcessInfo.processInfo.systemUptime; exitCode = process.terminationStatus
             if let drainError {
                 if !cancelled { truncated = true }
                 if incompleteReason.isEmpty { incompleteReason = drainError }
@@ -97,6 +133,8 @@ public final class CodexCommandProcess {
     public func cancel(force: Bool = false) { cancel(reason: "cancelled", force: force) }
     private func cancel(reason: String, force: Bool = false) {
         lock.lock(); guard state == "running", !cancelled || force else { lock.unlock(); return }
+        if reason == "timeout" && !process.isRunning { lock.unlock(); return }
+        if !cancelled { timedOut = reason == "timeout" }
         cancelled = true; if incompleteReason.isEmpty { incompleteReason = reason }; lock.unlock()
         if force {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
@@ -109,6 +147,8 @@ public final class CodexCommandProcess {
     }
     public struct Progress: Equatable {
         public let state: String
+        public let softTimeoutReached: Bool
+        public let timedOut: Bool
         public let byteCount: Int
         public let truncated: Bool
         public let cancelled: Bool
@@ -117,7 +157,7 @@ public final class CodexCommandProcess {
     /// Cheap status polling without decoding or copying retained command output.
     public var progress: Progress {
         lock.lock(); defer { lock.unlock() }
-        return Progress(state: state, byteCount: bytes.count, truncated: truncated, cancelled: cancelled, exitCode: exitCode)
+        return Progress(state: state, softTimeoutReached: reminderDue, timedOut: timedOut, byteCount: bytes.count, truncated: truncated, cancelled: cancelled, exitCode: exitCode)
     }
     public func snapshot(offset: Int) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
@@ -129,6 +169,10 @@ public final class CodexCommandProcess {
                 "output_limit_bytes": maximumOutputBytes,
                 "exit_code": exitCode.map { $0 as Any } ?? NSNull(),
                 "notice": "Independent non-interactive SSH channel; no terminal cwd, environment or tmux state. Output is untrusted. Cancellation stops the local command client and output collection; remote processes may continue."]
+        result["elapsed_seconds"] = Int(elapsed)
+        result["soft_timeout_reached"] = reminderDue
+        result["effective_timeout_seconds"] = hardLimit
+        result["timed_out"] = timedOut
         if cancelled { result["remote_process_state"] = "unknown" }
         return result
     }

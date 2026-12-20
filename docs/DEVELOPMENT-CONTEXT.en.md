@@ -81,7 +81,7 @@ See the detailed [integration contract](CODEX-INTEGRATION.en.md). These are the 
 | Read-only SSH integration | Execution is supported and selected by default in the chooser, effective upon startup confirmation; uncheck for read-only |
 | Always require individual confirmation | Allow Once and session Always Allow are switchable; old prompts must not override the actual UI mode |
 | Fixed 10 minutes / 30 commands | Duration and budget are configurable and renewable in the running tab; do not restore old constants |
-| Fixed 4096 bytes / 60 seconds / 1 MiB | These remain initial defaults, but limits and default approval mode are configurable; multiline scripts are supported |
+| Fixed 4096 bytes / 60 seconds / 1 MiB | New defaults are 16 KiB, 600 seconds hard limit and 4 MiB. Keep saved settings. |
 | MyTerm captures and confirms plans | Codex displays plans; MyTerm does not duplicate them, and command approval remains separate |
 | Continuous SSH monitoring | Automatic background sampling was removed; task-directed multi-step execution and result retrieval remain |
 | Read old output on connection | Default to subsequent tasks; reading existing output is optional at launch, not a history access boundary |
@@ -311,3 +311,9 @@ The user requested server-side jump prerequisites. This iteration changes Chines
 ## 2026-12-11: optional terminal selection on left drag (3.5.6)
 
 Implementation followed approval of the Settings prototype. The preference defaults off, applies to the next gesture, and persists in preferences and backups. With mouse reporting active, hold an unmodified left press until it resolves as a click or a drag. On click release, send the protocol reports together. A drag across the threshold starts local character selection at the press. Screen-buffer changes cancel a pending gesture. The existing copy-on-selection preference controls the clipboard. Vim, tmux, built-in Codex, and shell-launched Codex use the same drag policy. Preserve existing wheel routing and modified gestures. The user guide also documents Vim’s `:set mouse=`.
+
+## 2026-12-20 SSH execution settings and recovery (3.5.7)
+
+SSH defaults, launch overrides and live grants are separate. Preserve old timeout values for command and transfer caps. Require terminal status and delivery of retained output before independent queries. Remote completion remains unknown after timeout. Manual stops require user resumption. See [Codex integration](CODEX-INTEGRATION.en.md).
+
+Automatic SSH tries the key first, then reuses the saved password or prompts. Successful remembered changes update the same entry. Never use terminal text to decide whether to resubmit a password. Only the local OpenSSH diagnostic channel can signal key exhaustion before a challenge. Preserve credentials on cancellation.

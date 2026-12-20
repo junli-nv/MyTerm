@@ -119,7 +119,7 @@ enum SessionTabContextMenuCheck {
                                        flags: controlClick ? .control : [], secondaryButton: translatedClick, timestamp: pressTime))
                 RunLoop.main.run(until: Date().addingTimeInterval(0.15))
                 if translatedClick {
-                    try require(openings == 1 && survivedRelease, "Translated secondary press did not leave one usable menu")
+                    try require(openings == 1 && survivedRelease, "Translated secondary press did not leave one usable menu (openings=\(openings), survivedRelease=\(survivedRelease), ended=\(ended), \(menuFocus))")
                     // A matching normal event may follow the synthetic pair.
                     // It must not reopen a dismissed menu for the same press.
                     window.sendEvent(event(.rightMouseDown, point: contextPoint, secondaryButton: true, timestamp: pressTime + 0.001))

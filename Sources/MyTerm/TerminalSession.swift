@@ -48,8 +48,15 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
     private var stopped = false
     private var themeSubscription: AnyCancellable?
     private var authentication: SSHAuthentication?
+    private var loginDiagnostics: SSHLoginDiagnostics?
+    private var retryWithoutKeys = false
+    private let sshConfig: String?
+    private let passwordStore: PasswordStore
 
-    init(label: String, executable: String, arguments: [String], server: Server? = nil, context: SSHLaunchContext? = nil, directory: String? = nil, launchEnvironment: [String: String]? = nil, launchProxy: CodexSOCKSProxy? = nil, retainOnExit: Bool = false) {
+    init(label: String, executable: String, arguments: [String], server: Server? = nil, context: SSHLaunchContext? = nil, directory: String? = nil, launchEnvironment: [String: String]? = nil, launchProxy: CodexSOCKSProxy? = nil, retainOnExit: Bool = false,
+         sshConfig: String? = nil, passwordStore: PasswordStore = SQLitePasswordStore()) {
+        self.sshConfig = sshConfig
+        self.passwordStore = passwordStore
         self.retainOnExit = retainOnExit
         self.launchProxy = launchProxy
         self.launchEnvironment = launchEnvironment
@@ -96,7 +103,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
                 do {
                     let resolved = try SSHConfigurationResolver.resolvingJump(server)
                     let context = try SSHLaunchContext(server: resolved)
-                    let args = try resolved.sshArguments(controlPath: context.controlPath, configPath: context.configPath, includeForwards: false)
+                    let args = try resolved.sshArguments(controlPath: context.controlPath, configPath: context.configPath ?? self?.sshConfig, includeForwards: false)
                     DispatchQueue.main.async {
                         guard let self, !self.stopped else { return }
                         self.server = resolved; self.connectionContext = context; self.arguments = args
@@ -144,7 +151,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
         }
         if executable == "/usr/bin/ssh", let server, let context = connectionContext {
             do {
-                authentication = try SSHAuthentication(server: server, credentialServer: configuredServer, context: context, terminal: terminal) { [weak self] message in self?.status = message }
+                authentication = try SSHAuthentication(server: server, credentialServer: configuredServer, store: passwordStore, context: context, terminal: terminal) { [weak self] message in self?.status = message }
                 environment.merge(authentication!.environment) { _, value in value }
             } catch { connectionFailed(error.localizedDescription); return }
         }
@@ -157,6 +164,18 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
         for key in ["LINES", "COLUMNS", "TMUX", "TMUX_PANE", "STY"] { environment.removeValue(forKey: key) }
         if environment["LANG"] == nil { environment["LANG"] = "en_US.UTF-8" }
         var launchExecutable = executable, launchArguments = arguments
+        if executable == "/usr/bin/ssh", let server, (server.authentication ?? .automatic) == .automatic,
+           let context = connectionContext {
+            if retryWithoutKeys {
+                // OpenSSH uses the first value. Keep host policies and the original route.
+                launchArguments = ["-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive"] + launchArguments
+            } else {
+                loginDiagnostics = SSHLoginDiagnostics(directory: context.directory) { [weak self] text in
+                    self?.terminal.feed(text: text)
+                }
+                if let loginDiagnostics { launchArguments = ["-E", loginDiagnostics.path] + launchArguments }
+            }
+        }
         terminal.trzszEnabled = false
         terminal.dragUploadProtocol = server?.dragUploadProtocol ?? .automatic
         if executable == "/usr/bin/ssh", server?.trzszEnabled ?? true {
@@ -164,7 +183,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
             guard FileManager.default.isExecutableFile(atPath: helper) else {
                 connectionFailed("trzsz 客户端缺失，请重新安装 MyTerm 或关闭该连接的 trzsz 支持。"); return
             }
-            launchExecutable = helper; launchArguments = TrzszIntegration.arguments(sshArguments: arguments)
+            launchExecutable = helper; launchArguments = TrzszIntegration.arguments(sshArguments: launchArguments)
             terminal.trzszEnabled = true
         }
         terminal.startProcess(executable: launchExecutable, args: launchArguments,
@@ -194,6 +213,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
 
     func reconnect() {
         guard canReconnect, !stopped, !terminal.process.running else { return }
+        retryWithoutKeys = false
         canReconnect = false; terminal.reconnectHandler = nil
         terminal.selection.selectNone()
         if !terminal.isHiddenOrHasHiddenAncestor, !terminal.visibleRect.isEmpty {
@@ -216,6 +236,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
         forwarding.stop()
         launchProxy = nil
         stopped = true
+        loginDiagnostics = nil
         canReconnect = false; terminal.reconnectHandler = nil
         authentication?.stop(); authentication = nil
         sftp?.stop()
@@ -258,6 +279,11 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
         guard !stopped else { return }
         isRunning = false
         forwarding.stop()
+        let exhausted = loginDiagnostics?.exhaustedKeyAttempts() == true
+        loginDiagnostics = nil
+        let retry = exhausted && !retryWithoutKeys && exitCode == (255 << 8)
+            && authentication?.receivedChallenge == false && authentication?.established == false
+            && connectionContext.map { !FileManager.default.fileExists(atPath: $0.controlPath) } == true
         authentication?.stop(); authentication = nil
         sftp?.stop(); sftp = nil
         if retainOnExit {
@@ -286,6 +312,13 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, LocalProc
             return
         }
         terminal.zmodem?.cancel()
+        if retry {
+            retryWithoutKeys = true
+            started = false
+            connectionContext = nil
+            start()
+            return
+        }
         // SwiftTerm 1.20's forkpty backend passes raw waitpid status, not an exit code.
         if let status = exitCode, status & 0x7f == 0, (status >> 8) & 0xff != 255 {
             self.status = "SSH 已退出"; onNormalExit?()

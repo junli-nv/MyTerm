@@ -71,7 +71,7 @@ extension SSHJumpServer {
             lines += ["    IdentityFile \(quote((hop.identityFile as NSString).expandingTildeInPath))", "    IdentitiesOnly yes"]
         }
         switch hop.authentication {
-        case .automatic: break
+        case .automatic: lines.append("    PreferredAuthentications \(Server.automaticMethods)")
         case .password:
             lines += ["    PubkeyAuthentication no", "    PasswordAuthentication yes", "    KbdInteractiveAuthentication yes", "    PreferredAuthentications keyboard-interactive,password"]
         case .key:

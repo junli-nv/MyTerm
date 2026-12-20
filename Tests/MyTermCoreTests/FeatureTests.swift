@@ -7,6 +7,15 @@ final class FeatureTests {
         let legacy = Data(#"{"id":"00000000-0000-0000-0000-000000000001","name":"old","host":"target","user":"","port":"","identityFile":""}"#.utf8)
         var server = try JSONDecoder().decode(Server.self, from: legacy)
         checkEqual(server.compression ?? true, true)
+        let automatic = try server.sshArguments()
+        checkEqual(automatic.contains("PreferredAuthentications=publickey,password,keyboard-interactive,gssapi-with-mic,hostbased"), true)
+        checkFalse(automatic.contains("IdentitiesOnly=yes"))
+        var selected = server
+        selected.authentication = .automatic
+        selected.identityFile = "/tmp/fixture-key"
+        checkEqual(try selected.sshArguments().contains("IdentitiesOnly=yes"), true)
+        selected.jumpServers = [SSHJumpServer(host: "jump.test")]
+        checkEqual(try selected.proxyJumpConfig(userConfig: "/dev/null")?.contains("PreferredAuthentications publickey,password,keyboard-interactive"), true)
         checkEqual(try server.sshArguments().contains("Compression=yes"), true)
         checkEqual(server.debugLogging ?? false, false)
         checkFalse(try server.sshArguments().contains("-vvv"))

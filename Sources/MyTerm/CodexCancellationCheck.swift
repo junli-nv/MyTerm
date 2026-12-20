@@ -32,6 +32,42 @@ enum CodexCancellationCheck {
                 var arguments = extra; arguments["session_id"] = session.id.uuidString
                 return try bridge.read(tool, arguments: arguments, client: client.uuidString)
             }
+            // A slow power query fails, then a different target must still be queryable.
+            let probe = UUID()
+            try bridge.grantExecution(session.id, limits: .init(timeoutSeconds: 1, alwaysAllow: true), association: probe)
+            func query(_ command: String, timeout: Int = 1) throws -> CodexExecutionRecord {
+                _ = try call("execute_command", probe, ["command": command, "timeout_seconds": timeout, "reason": "Power query fixture"])
+                return bridge.executionRecords.last!
+            }
+            func finish(_ job: CodexExecutionRecord) throws -> [String: Any] {
+                try wait(4) { !job.isRunning }
+                return try call("command_status", probe, ["job_id": job.id.uuidString])
+            }
+            let stalled = try query("printf waiting; sleep 5")
+            let partial = try finish(stalled)
+            try require(partial["output"] as? String == "waiting" && partial["incomplete"] as? Bool == true, "missing partial query")
+            let next = try finish(query("printf node-004-on"))
+            try require(next["output"] as? String == "node-004-on", "timeout blocked independent query")
+            try require(partial["all_retained_output_delivered"] as? Bool == true && partial["can_execute_next_command"] as? Bool == true, "missing timeout recovery state")
+            bridge.renewExecution(probe, limits: .init(timeoutSeconds: 4, alwaysAllow: true, softTimeoutSeconds: 1))
+            let slow = try query("sleep 2; printf BMC-timeout; exit 1", timeout: 3)
+            try wait(2) { try slow.snapshot()["soft_timeout_reached"] as? Bool == true }
+            let failure = try finish(slow)
+            try require(failure["exit_code"] as? Int32 == 1 && failure["output_complete"] as? Bool == true &&
+                        failure["output"] as? String == "BMC-timeout", "remote exit lost after soft reminder")
+            let short = try query("sleep 5")
+            try require(try finish(short)["state"] as? String == "timed_out", "shorter command cap ignored")
+            let cancelled = try query("sleep 5")
+            _ = try call("cancel_command", probe, ["job_id": cancelled.id.uuidString])
+            try require(try finish(cancelled)["can_execute_next_command"] as? Bool == true, "tool cancel blocked next query")
+            try require(try finish(query("printf power-on"))["output"] as? String == "power-on", "cannot continue")
+            let stoppedByUser = try query("sleep 5")
+            bridge.userStop(stoppedByUser, force: false)
+            try require(try finish(stoppedByUser)["can_execute_next_command"] as? Bool == false, "UI stop ignored")
+            try require(bridge.pausedCommand(probe) === stoppedByUser, "UI stop lost")
+            bridge.resumeAfterStop(stoppedByUser)
+            try require(try finish(query("printf resumed"))["output"] as? String == "resumed", "resume lost grant")
+            bridge.revokeExecution(probe)
             var stopped = [CodexExecutionRecord]()
             for mode in ["timeout", "cancel", "force"] {
                 let a = UUID(), b = UUID()
@@ -49,6 +85,7 @@ enum CodexCancellationCheck {
                 } else {
                     _ = try call("cancel_command", a, ["job_id": job.id.uuidString])
                 }
+                bridge.userStop(job, force: mode == "force")
                 // Keep the full reported sequence: timeout, repeated cancellation,
                 // final state, queued sibling, renewal and a recovery command.
                 _ = try call("cancel_command", a, ["job_id": job.id.uuidString, "force": mode == "force"])

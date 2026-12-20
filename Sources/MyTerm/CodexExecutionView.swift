@@ -8,6 +8,17 @@ final class CodexExecutionRecord: Identifiable {
     let created = Date()
     var reason = ""
     var deliveredOffset = 0
+    var commandTimeout: Int?
+    var queuedAt: TimeInterval?
+    var queueDuration: TimeInterval?
+    var userStopped = false
+
+    func mayContinue(after result: [String: Any]) -> Bool {
+        guard !userStopped else { return false }
+        if result["incomplete"] as? Bool != true { return true }
+        let cause = result["incomplete_reason"] as? String
+        return cause == "timeout" || cause == "output_limit" || cause == "cancelled"
+    }
     var authorization = UUID()
     var state = "awaiting_approval"
     var process: CodexCommandProcess?
@@ -27,6 +38,14 @@ final class CodexExecutionRecord: Identifiable {
         }
         value["job_id"] = id.uuidString; value["session_id"] = sessionID.uuidString
         if transferRequest == nil {
+            if let queuedAt {
+                value["queued_seconds"] = Int(queueDuration ?? (ProcessInfo.processInfo.systemUptime - queuedAt))
+            }
+            if let commandTimeout { value["timeout_seconds"] = commandTimeout }
+            if value["timed_out"] as? Bool == true && value["state"] as? String == "cancelled" {
+                value["state"] = "timed_out"
+            }
+            value["user_stopped"] = userStopped
             value["command"] = command
             value["reason"] = reason
         }
@@ -100,11 +119,13 @@ struct CodexInlineExecutionView: View {
                                 .help(progress["current_file"] as? String ?? "")
                             Text(progress["current_file"] as? String ?? "")
                                 .lineLimit(1).truncationMode(.middle).frame(maxWidth: 240)
+                        } else if active.process?.progress.softTimeoutReached == true {
+                            Text(L10n.text("已达软超时，命令仍在运行，无需重新授权。")).foregroundStyle(.orange).lineLimit(1)
                         } else { Text(L10n.text(active.currentState == "queued" ? "操作已获准，等待同一 SSH 会话中的其他操作结束。" : "命令执行中")).lineLimit(1) }
                         Spacer()
                         let force = active.process?.progress.cancelled == true
                         Button(L10n.text(active.transferRequest != nil ? "取消当前传输" : force ? "强制结束当前命令" : "取消当前命令")) {
-                            bridge.cancelExecution(active, force: force)
+                            bridge.userStop(active, force: force)
                         }.fixedSize()
                     }
                 } else if !bridge.executionAccessMessage(executionID).isEmpty {
@@ -112,10 +133,17 @@ struct CodexInlineExecutionView: View {
                         .help(L10n.text(bridge.executionAccessMessage(executionID)))
                 } else if bridge.executionGrants[executionID] != nil && bridge.remainingExecutionCommands(executionID) == 0 {
                     Text(L10n.text("命令额度已用尽，请点击继续授权。")).foregroundStyle(.orange).lineLimit(1)
+                } else if let paused = bridge.pausedCommand(executionID) {
+                    Text(L10n.text("已停止本地执行，远端状态未知。")).foregroundStyle(.orange)
+                    Button(L10n.text("恢复执行权限")) { bridge.resumeAfterStop(paused) }
+                } else if let latest = records.last, latest.process?.progress.timedOut == true {
+                    Text(L10n.text("已达硬超时，本地执行已结束，远端状态未知。")).foregroundStyle(.orange).lineLimit(1)
+                } else if let latest = records.last, latest.process?.progress.truncated == true {
+                    Text(L10n.text("输出不完整，请缩小查询范围。")).foregroundStyle(.orange).lineLimit(1)
                 } else if let latest = records.last, latest.process?.progress.state == "cancelled" {
-                    Text(L10n.text("命令已在本地取消；远端进程可能仍在运行。继续授权后可执行清理命令。"))
+                    Text(L10n.text("已停止本地执行，远端状态未知。"))
                         .foregroundStyle(.orange).lineLimit(1)
-                        .help(L10n.text("命令已在本地取消；远端进程可能仍在运行。继续授权后可执行清理命令。"))
+                        .help(L10n.text("已停止本地执行，远端状态未知。"))
                 } else if let latest = records.last {
                     Text(latest.error.isEmpty ? latest.command : latest.error).foregroundStyle(.secondary).lineLimit(1)
                         .help(latest.error.isEmpty ? latest.command : latest.error)
@@ -130,7 +158,7 @@ struct CodexInlineExecutionView: View {
             .sheet(isPresented: $editor.presented) {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(L10n.text("执行设置")).font(.headline)
-                    CodexExecutionSettings(limits: $editor.limits)
+                    ScrollView { CodexExecutionSettings(limits: $editor.limits) }.scrollIndicators(.visible).frame(height: 380)
                     Text(L10n.text("应用会取消当前命令并重置授权额度。"))
                     HStack {
                         Button(L10n.text("取消")) { editor.presented = false }

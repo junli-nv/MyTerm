@@ -10,6 +10,8 @@ final class SSHAuthentication {
     private var timer: Timer?
     private var alert: NSAlert?
     private var stopped = false
+    private(set) var receivedChallenge = false
+    private(set) var established = false
     private let report: (String) -> Void
     init(server: Server, credentialServer: Server? = nil, destinationPasswordAccount: String? = nil, store: PasswordStore = SQLitePasswordStore(), context: SSHLaunchContext, terminal: MouseTerminalView, report: @escaping (String) -> Void) throws {
         self.memory = try SSHPasswordMemory(server: server, credentialServer: credentialServer, destinationPasswordAccount: destinationPasswordAccount, store: store)
@@ -22,6 +24,7 @@ final class SSHAuthentication {
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             guard let self, FileManager.default.fileExists(atPath: self.context.controlPath) else { return }
+            self.established = true
             self.timer?.invalidate(); self.timer = nil
             do { try self.memory.authenticated() }
             catch { self.report("已登录，但密码保存失败：\(error.localizedDescription)") }
@@ -35,6 +38,7 @@ final class SSHAuthentication {
     }
     private func respond(_ request: AskpassRequest, reply: @escaping (String?) -> Void) {
         // Never infer authentication from terminal output: only the authenticated local askpass channel reaches here.
+        receivedChallenge = true
         let isConfirmation = request.hint == "confirm" || request.prompt.contains("(yes/no")
         let reusable = !isConfirmation && SSHPasswordMemory.isPassword(request.prompt)
         let retry = reusable && memory.wasAttempted(request.prompt)

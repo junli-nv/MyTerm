@@ -100,6 +100,10 @@ public struct Server: Identifiable, Codable, Equatable {
     }
 
     /// Pass arguments directly to exec: never interpolate configuration into a shell command.
+    // Keep password challenges ahead of keyboard-interactive after a key fails.
+    // Explicitly disabled methods in ssh_config remain disabled.
+    static let automaticMethods = "publickey,password,keyboard-interactive,gssapi-with-mic,hostbased"
+
     public func connectionArguments(configPath: String? = nil) throws -> [String] {
         let server = try validated()
         var args = ["-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=6", "-o", "TCPKeepAlive=yes"]
@@ -114,7 +118,9 @@ public struct Server: Identifiable, Codable, Equatable {
         }
         if let configPath { args += ["-F", configPath] }
         switch server.authentication ?? .automatic {
-        case .automatic: break
+        case .automatic:
+            args += ["-o", "PreferredAuthentications=\(Self.automaticMethods)"]
+            if !server.identityFile.isEmpty { args += ["-o", "IdentitiesOnly=yes"] }
         case .password: args += ["-o", "PubkeyAuthentication=no", "-o", "PasswordAuthentication=yes", "-o", "KbdInteractiveAuthentication=yes", "-o", "PreferredAuthentications=keyboard-interactive,password"]
         case .key: args += ["-o", "PubkeyAuthentication=yes", "-o", "PreferredAuthentications=publickey", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no"]
         }
