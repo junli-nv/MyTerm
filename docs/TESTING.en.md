@@ -4,6 +4,12 @@
 
 Codex execution configuration regression checks cover command byte bounds, settings serialization and backup validation, nested JSON transport for larger requests, output paging beyond 1 MiB, incomplete reasons, approval modes and renewal isolation, plus bilingual control rows and scrolling configuration forms.
 
+## 4.0.1 background SSH authorization
+
+Run the shared window suite on each bundle. The background fixture starts the installed Codex CLI against an isolated provider and a loopback SSH master. It uses `mcpServer/tool/call` on the production App Server connection. Only the fixture descriptor is supplied by the test. Never supply the association to that adapter in the test.
+
+Check the current binding and grant, denial after revocation, a mouse click on Renew, and execution through the adapter. Close the tab, reopen the same thread, expire the new grant, repeat the click, require per-command approval and compare the exact output, exit status and sibling quota. The provider is synthetic. Live models and remote clusters require separate verification.
+
 ## 4.0 Codex regression coverage
 
 - The shared background test uses the stdio MCP adapter and authenticated loopback SFTP. Fill the 50-record history, submit downloads and uploads, verify pending approval and no early writes, recover the ID, repeat without spending quota, check cross-tab isolation, approve via the bridge and compare bytes. Check automatic completion and failure delivery, retained error details and unknown IDs. The approval action is simulated.

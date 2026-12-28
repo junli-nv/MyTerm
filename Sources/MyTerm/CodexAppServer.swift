@@ -27,12 +27,11 @@ final class CodexAppServer {
         let manager = FileManager.default
         try manager.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let file = root.appendingPathComponent("capability")
-        guard manager.createFile(atPath: file.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]),
-              let sandbox = arguments.firstIndex(of: "--sandbox") else { throw URLError(.cannotCreateFile) }
+        guard manager.createFile(atPath: file.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]) else { throw URLError(.cannotCreateFile) }
         child.executableURL = URL(fileURLWithPath: executable)
         child.currentDirectoryURL = URL(fileURLWithPath: conversation.directory)
         child.environment = environment
-        child.arguments = Array(arguments[..<sandbox]) + ["-c", "sandbox_mode=\"read-only\"",
+        child.arguments = arguments + [
             "app-server", "--listen", "ws://127.0.0.1:0", "--ws-auth", "capability-token", "--ws-token-file", file.path]
         child.standardInput = FileHandle.nullDevice
         child.standardOutput = FileHandle.nullDevice
@@ -92,7 +91,7 @@ final class CodexAppServer {
                 return result
             }
         }
-        _ = try await rpc("initialize", 1, ["clientInfo": ["name": "myterm", "version": "4.0"]])
+        _ = try await rpc("initialize", 1, ["clientInfo": ["name": "myterm", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"]])
         _ = try await rpc("initialized", nil, [:])
         let resumed = try await rpc("thread/resume", 2, ["threadId": conversation.threadID,
             "sandbox": "read-only", "approvalPolicy": "on-request"])

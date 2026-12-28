@@ -133,6 +133,8 @@ Switching back to per-command approval does not withdraw approval from queued wo
 
 ## Agents and background jobs
 
+If a 4.0 background tab reports inactive access after Renew, upgrade to 4.0.1 or later and resume the saved conversation from the newly connected SSH tab. Check the target and current grant before continuing. Old jobs and permissions do not migrate.
+
 Choose an Agent in the SSH chooser. The default is autonomous operations. A server binding takes precedence over the global default, and a one-time choice takes precedence over both. The gear opens editable guidance, Markdown import/export, reporting and failure preferences. Read-only analysis disables command execution and transfers. Templates do not grant permission or modify AGENTS.md.
 
 Background completion is on by default for new execution connections. Compatible CLIs use a private authenticated loopback App Server per tab. When `completion_delivery=turn/start`, keep typing while the job runs. MyTerm sends a result page to the bound thread. Use `command_status` for additional pages or recovery. If initialization fails or background completion is disabled, use status queries. Codex controls the visible tool calls.

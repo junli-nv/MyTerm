@@ -54,18 +54,28 @@ public struct CodexConnection: Codable, Equatable {
                 "--ask-for-approval", "on-request",
                 "-c", #"mcp_servers.myterm={enabled=false,required=false,command="/usr/bin/false",args=[]}"#]
         }
+        let arguments = try sshConfiguration(appExecutable: appExecutable, association: association) + ["--sandbox", "read-only"]
+        if let threadID, let projectDirectory {
+            return arguments + ["--cd", projectDirectory, "resume", threadID]
+        }
+        return arguments
+    }
+
+    /// Both entry points consume all MCP overrides. CLI-only flags never delimit server configuration.
+    public static func appServerArguments(appExecutable: String, association: UUID) throws -> [String] {
+        try sshConfiguration(appExecutable: appExecutable, association: association) + ["-c", #"sandbox_mode="read-only""#]
+    }
+
+    private static func sshConfiguration(appExecutable: String, association: UUID?) throws -> [String] {
         // TOML does not accept JSON\'s optional escaped slash (\\/). Keep slashes literal.
         // Quotes and backslashes remain escaped; no shell interpretation.
         let command = String(decoding: try JSONSerialization.data(withJSONObject: appExecutable, options: [.fragmentsAllowed, .withoutEscapingSlashes]), as: UTF8.self)
-        var arguments = ["-c", "mcp_servers.myterm.enabled=true", "-c", "mcp_servers.myterm.required=true", "-c", "mcp_servers.myterm.command=" + command, "-c", "mcp_servers.myterm.args=[\"--myterm-mcp\"]", "-c", "mcp_servers.myterm.tool_timeout_sec=60", "-c", "mcp_servers.myterm.enabled_tools=[\"list_sessions\",\"read_output\",\"capture_history\",\"read_history_page\",\"execute_command\",\"command_status\",\"ask_user\",\"discard_output\",\"cancel_command\",\"upload_items\",\"download_items\",\"transfer_status\",\"cancel_transfer\"]", "--sandbox", "read-only"]
+        var arguments = ["-c", "mcp_servers.myterm.enabled=true", "-c", "mcp_servers.myterm.required=true", "-c", "mcp_servers.myterm.command=" + command, "-c", "mcp_servers.myterm.args=[\"--myterm-mcp\"]", "-c", "mcp_servers.myterm.tool_timeout_sec=60", "-c", "mcp_servers.myterm.enabled_tools=[\"list_sessions\",\"read_output\",\"capture_history\",\"read_history_page\",\"execute_command\",\"command_status\",\"ask_user\",\"discard_output\",\"cancel_command\",\"upload_items\",\"download_items\",\"transfer_status\",\"cancel_transfer\"]"]
         if let association {
             arguments += ["-c", "mcp_servers.myterm.env.MYTERM_CODEX_ASSOCIATION=\"" + association.uuidString + "\""]
         }
         for tool in ["list_sessions", "read_output", "capture_history", "read_history_page", "execute_command", "command_status", "ask_user", "discard_output", "cancel_command", "upload_items", "download_items", "transfer_status", "cancel_transfer"] {
             arguments += ["-c", "mcp_servers.myterm.tools.\(tool).approval_mode=\"approve\""]
-        }
-        if let threadID, let projectDirectory {
-            return authenticationArguments + arguments + ["--cd", projectDirectory, "resume", threadID]
         }
         return authenticationArguments + arguments
     }

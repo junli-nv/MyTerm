@@ -39,6 +39,16 @@ func checkCodexIntegration() throws {
     let resumed = try CodexConnection.launchArguments(appExecutable: "/tmp/My Term.app/MyTerm", association: id, threadID: id.uuidString, projectDirectory: "/tmp/existing-project")
     checkEqual(Array(resumed.suffix(2)), ["resume", id.uuidString])
     checkEqual(resumed.contains("mcp_servers.myterm.env.MYTERM_CODEX_ASSOCIATION=\"" + id.uuidString + "\""), true)
+    let backend = try CodexConnection.appServerArguments(appExecutable: "/tmp/My Term.app/MyTerm", association: id)
+    checkEqual(backend.filter { $0.hasPrefix("mcp_servers.myterm.") },
+               resumed.filter { $0.hasPrefix("mcp_servers.myterm.") })
+    checkEqual(backend.contains(#"sandbox_mode="read-only""#), true)
+    checkFalse(backend.contains("--sandbox"))
+    checkEqual(backend.filter { $0.contains("MYTERM_CODEX_ASSOCIATION") },
+               ["mcp_servers.myterm.env.MYTERM_CODEX_ASSOCIATION=\"\(id.uuidString)\""])
+    for tool in ["execute_command", "command_status", "upload_items", "download_items", "transfer_status", "list_sessions"] {
+        checkEqual(backend.contains("mcp_servers.myterm.tools.\(tool).approval_mode=\"approve\""), true)
+    }
     checkFalse(resumed.contains("--all"))
     checkFalse(args.contains("resume"))
     checkFalse(resumed.contains(where: { $0.contains("developer_instructions=") }))

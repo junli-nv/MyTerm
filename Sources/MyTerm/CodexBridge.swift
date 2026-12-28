@@ -83,6 +83,10 @@ final class CodexBridge: ObservableObject {
     private var executionContexts = [UUID: String]()
     // Execution dictionaries are keyed by association, never by the shared SSH tab.
     // The association is passed by the MCP adapter, outside model tool arguments.
+    func backgroundTestChannel(_ id: UUID) -> CodexCompletionChannel? {
+        guard !persist, CommandLine.arguments.contains("--codex-background-check") else { return nil }
+        return appServers[id]?.channel
+    }
     private var appServers = [UUID: CodexAppServer]()
     private var completionChannels = [UUID: CodexCompletionChannel]()
     private var awaitingCompletion = Set<UUID>()
@@ -895,11 +899,15 @@ final class CodexBridge: ObservableObject {
         guard (persist || CommandLine.arguments.contains("--codex-background-check")), agents.background, execute, !profile.readOnly else { open(nil); return }
         do {
             let executable = try executable()
-            var args = try CodexConnection.launchArguments(appExecutable: Bundle.main.executableURL!.path, association: id)
+            var args = try CodexConnection.appServerArguments(appExecutable: Bundle.main.executableURL!.path, association: id)
             if !persist {
                 args = args.map { $0.replacingOccurrences(of: #"args=["--myterm-mcp"]"#, with: #"args=["--smoke-test","--myterm-mcp"]"#) }
             }
             var env = try saveConnection()
+            if !persist {
+                // Isolate the socket descriptor only. The production launch must supply the association.
+                args.insert(contentsOf: ["-c", #"mcp_servers.myterm.env_vars=["MYTERM_TEST_CODEX_DESCRIPTOR"]"#], at: 0)
+            }
             let proxy = try socksRelay()
             if let proxy { env = try proxy.environment(base: env) }
             let server = CodexAppServer()

@@ -6,6 +6,20 @@ import MyTermCore
 final class CodexCompletionChannel {
     let threadID: String
     private let socket: URLSessionWebSocketTask
+    private var testReply: (id: String, receive: ([String: Any]) -> Void)?
+
+    func checkTool(_ tool: String, arguments: [String: Any], reply: @escaping ([String: Any]) -> Void) throws {
+        guard CommandLine.arguments.contains("--codex-background-check"), testReply == nil else {
+            throw ConfigurationError.invalid("Unexpected test RPC")
+        }
+        let id = UUID().uuidString
+        let params: [String: Any] = ["threadId": threadID, "server": "myterm", "tool": tool, "arguments": arguments]
+        let request: [String: Any] = ["id": id, "method": "mcpServer/tool/call", "params": params]
+        let data = try JSONSerialization.data(withJSONObject: request)
+        testReply = (id, reply)
+        socket.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
+    }
+
     private var callbacks = [UUID: (Bool) -> Void]()
     private(set) var closed = false
     var disconnected: (() -> Void)?
@@ -68,7 +82,10 @@ final class CodexCompletionChannel {
                 guard let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     self.close(); return
                 }
-                if let raw = reply["id"] as? String, let id = UUID(uuidString: raw),
+                if let pending = self.testReply, reply["id"] as? String == pending.id {
+                    self.testReply = nil
+                    pending.receive(reply)
+                } else if let raw = reply["id"] as? String, let id = UUID(uuidString: raw),
                    let callback = self.callbacks.removeValue(forKey: id) {
                     callback(CodexCompletionMessage.accepted(reply, id: id))
                 } else if reply["method"] as? String == "turn/completed",
