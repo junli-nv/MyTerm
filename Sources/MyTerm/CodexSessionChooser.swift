@@ -4,11 +4,18 @@ import MyTermCore
 import Combine
 
 /// SSH first. The launch selection and management browsing have separate state.
+private final class CodexSessionChooserState: ObservableObject {
+    @Published var overrideAgent: String?
+    @Published var agentSettings = false
+}
+
 struct CodexSessionChooser: View {
+    @StateObject private var panel = CodexSessionChooserState()
     @ObservedObject private var language = LanguagePreferences.shared
     @ObservedObject var workspace: Workspace
     @ObservedObject var bridge: CodexBridge
     @Environment(\.dismiss) private var dismiss
+    private var profile: CodexAgent { bridge.agents.selected(target?.sourceServer?.id, override: panel.overrideAgent) }
     private var selectedLimits: CodexExecutionLimits { selection.inheritDefaults ? bridge.launchExecutionSettings : selection.customLimits }
     @StateObject private var clusters: CodexClusterModel
     @StateObject private var selection: CodexChooserState
@@ -38,6 +45,17 @@ struct CodexSessionChooser: View {
                         .disabled(!selection.managing && target?.isRunning != true)
                     if !selection.managing {
                         targetSummary
+                        HStack {
+                            Picker("Agent", selection: Binding(get: { profile.id }, set: { panel.overrideAgent = $0 })) {
+                                ForEach(bridge.agents.profiles) { Text($0.title).tag($0.id) }
+                            }
+                            .disabled(target == nil)
+                            Button(L10n.text("管理模板")) { panel.agentSettings = true }
+                        }
+                        .onChange(of: selection.selected) { _, _ in panel.overrideAgent = nil }
+                        .sheet(isPresented: $panel.agentSettings) {
+                            CodexAgentEditor(bridge: bridge, server: target?.sourceServer?.id)
+                        }
                         DisclosureGroup("读取与执行设置", isExpanded: $selection.executionExpanded) { executionSettings }
                     }
                     if !clusters.message.isEmpty { Text(L10n.text(clusters.message)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
@@ -104,8 +122,8 @@ struct CodexSessionChooser: View {
             Text("默认关闭：接入后等待你的任务，从后续命令开始分析。需要回溯排查时再开启；不影响执行命令的完整输出读取。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if selection.includeHistory { CodexHistoryLimits(bridge: bridge) }
-            Toggle("允许执行 SSH 命令", isOn: $selection.execute)
-            if selection.execute {
+            Toggle("允许执行 SSH 命令", isOn: Binding(get: { selection.execute && !profile.readOnly }, set: { selection.execute = $0 })).disabled(profile.readOnly)
+            if selection.execute && !profile.readOnly {
                 Toggle(L10n.text("使用 SSH 执行默认设置"), isOn: $selection.inheritDefaults)
                 if !selection.inheritDefaults {
                     Text(L10n.text("仅本次启动生效，不修改默认设置。")).font(.caption)
@@ -122,7 +140,7 @@ struct CodexSessionChooser: View {
     }
     private var canStart: Bool {
         target?.isRunning == true && !clusters.busy && !bridge.busy &&
-            (!selection.execute || (try? selectedLimits.validate()) != nil) &&
+            (profile.readOnly || !selection.execute || (try? selectedLimits.validate()) != nil) &&
             (selection.resume ? record != nil && clusters.checks[record!.id] != .missing && !workspace.sessions.contains { $0.codexThreadID == record!.id } : selection.creating)
     }
     @ViewBuilder private var footer: some View {
@@ -172,6 +190,7 @@ struct CodexSessionChooser: View {
         guard bridge.configurationIssue == nil else { bridge.message = bridge.configurationIssue ?? ""; return }
         if !bridge.enabled { bridge.start() }
         let includeHistory = selection.includeHistory, execute = selection.execute, limits = selectedLimits
+        let selectedProfile = profile
         let existing = selection.resume ? selection.conversationID : nil
         let binding = CodexSSHBinding(id: server.id, name: selected.label, host: server.host)
         bridge.checkLogin(loginIfNeeded: true, shouldContinue: { !clusters.cancelled && selected.isRunning && selection.selected == selected.id }) {
@@ -180,10 +199,11 @@ struct CodexSessionChooser: View {
                 guard selected.isRunning, workspace.sessions.contains(where: { $0.id == selected.id }), selection.selected == selected.id else {
                     clusters.message = "所选 SSH 已断开，请先重新连接。"; return
                 }
-                let previous = bridge.launchGeneration
-                bridge.launch(sessionID: selected.id, includeHistory: includeHistory, execute: execute,
-                    limits: limits, checkSavedLogin: false, conversation: conversation)
-                if bridge.launchGeneration != previous { _ = clusters.recordSSH(binding, conversationID: conversation.threadID) }
+                bridge.launchConversation(conversation, target: selected.id, history: includeHistory,
+                    execute: execute, limits: limits, profile: selectedProfile, valid: {
+                        !clusters.cancelled && selected.isRunning && selection.selected == selected.id &&
+                        workspace.sessions.contains(where: { $0 === selected })
+                    }, opened: { _ = clusters.recordSSH(binding, conversationID: conversation.threadID) })
             }
         }
     }

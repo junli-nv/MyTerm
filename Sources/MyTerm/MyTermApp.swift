@@ -9,6 +9,10 @@ struct MyTermApp {
             guard let index = CommandLine.arguments.firstIndex(of: flag), CommandLine.arguments.indices.contains(index + 1) else { return nil }
             return CommandLine.arguments[index + 1]
         }
+        if CommandLine.arguments.contains("--smoke-test"), let path = option("--codex-background-check") {
+            CodexBackgroundCheck.run(controlPath: path)
+            return
+        }
         if CommandLine.arguments.contains("--smoke-test"),
            let index = CommandLine.arguments.firstIndex(of: "--codex-launch-arguments"),
            CommandLine.arguments.indices.contains(index + 1),
@@ -530,9 +534,8 @@ struct TerminalPane: View {
     var isSplit = false
     var body: some View {
         VStack(spacing: 0) {
-            if let bridge = session.codexExecutionBridge, let target = session.codexTargetSessionID,
-               let workspace = bridge.connectionWorkspace {
-                CodexTargetBanner(workspace: workspace, targetID: target)
+            if let bridge = session.codexExecutionBridge, let target = session.codexTargetSessionID {
+                CodexExecutionBar(bridge: bridge, sessionID: target, codexTabID: session.id)
             }
             HSplitView {
                 TerminalSurface(session: session, isFocused: isFocused)
@@ -544,8 +547,8 @@ struct TerminalPane: View {
                     SFTPInlinePanel(model: sftp).ignoresSafeArea(.container, edges: .top)
                 }
             }
-            if let bridge = session.codexExecutionBridge, let target = session.codexTargetSessionID {
-                CodexExecutionBar(bridge: bridge, sessionID: target, codexTabID: session.id)
+            .overlay(alignment: .bottomTrailing) {
+                if session.isCodexSession { CodexReturnToInput(terminal: session.terminal) }
             }
             if let bridge = session.terminal.zmodem { ZmodemStatusView(bridge: bridge) }
             if session.statusBarVisible || !session.isRunning {

@@ -2,6 +2,8 @@ import Foundation
 import MyTermCore
 
 func checkCodexExecution() throws {
+    try checkCodexCompletionProtocol()
+    try checkRemoteLogModes()
     try CodexExecutionLimits(minutes: 1440, commands: 10000).validate()
     checkThrows(try CodexExecutionLimits(minutes: 0).validate())
     checkThrows(try CodexExecutionLimits(minutes: 1441).validate())

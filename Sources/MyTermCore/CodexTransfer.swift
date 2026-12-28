@@ -8,7 +8,7 @@ private func canonicalTransferPath(_ path: String) -> String? {
 }
 
 /// Paths and policy are data, never interpolated into a remote shell command.
-public struct CodexTransferRequest {
+public struct CodexTransferRequest: Equatable {
     public enum Conflict: String { case error, skip, overwrite }
     public enum Direction: String { case upload, download }
     public let direction: Direction

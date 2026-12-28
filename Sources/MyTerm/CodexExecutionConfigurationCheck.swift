@@ -7,6 +7,20 @@ enum CodexExecutionConfigurationCheck {
         func require(_ value: Bool, _ message: String) throws {
             if !value { throw ConfigurationError.invalid(message) }
         }
+        var preferences = CodexAgentSettings()
+        try require(preferences.selected(nil).id == "ops" && preferences.background && preferences.badge &&
+                    !preferences.notifications && !preferences.sound, "Incorrect Agent defaults")
+        preferences.bindings[sessionID.uuidString] = "read"
+        preferences.background = false
+        preferences.badge = false
+        preferences.notifications = true
+        preferences.sound = true
+        preferences.profiles[2].askOnTimeout = true
+        let saved = try JSONDecoder().decode(CodexAgentSettings.self, from: JSONEncoder().encode(preferences))
+        try require(saved.selected(sessionID).readOnly && saved.selected(nil).id == "ops" &&
+                    saved.selected(sessionID, override: "dev").guidance.contains("Ask before continuing after an execution timeout") &&
+                    saved.selected(sessionID).id == "read" && !saved.background && !saved.badge && saved.notifications && saved.sound,
+                    "Server binding, temporary override or Agent preferences lost")
         let custom = CodexExecutionLimits(commandBytes: 32768, timeoutSeconds: 180, outputMiB: 2, alwaysAllow: true)
         try bridge.grantExecution(sessionID, limits: custom)
         for invalid in [true, 1.5, 0, 181, "10"] as [Any] {
@@ -40,6 +54,26 @@ enum CodexExecutionConfigurationCheck {
         let last = try bridge.read("command_status", arguments: ["session_id": sessionID.uuidString, "job_id": record.id.uuidString, "offset": first["next_offset"] as! Int])
         try require(last["can_execute_next_command"] as? Bool == true && last["output_complete"] as? Bool == false &&
                     last["all_retained_output_delivered"] as? Bool == true, "Truncated status misreported")
+        // A verbose job hits 4 MiB. Keep page one, explicitly decline the other
+        // 255 pages and immediately submit a new command under normal approval.
+        record.process = try CodexCommandProcess(executable: "/usr/bin/perl",
+            arguments: ["-e", "print 'x' x 4300000"], maximumOutputBytes: 4 * 1048576)
+        record.deliveredOffset = 0
+        let cutoff = Date().addingTimeInterval(5)
+        while record.isRunning && Date() < cutoff { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        let arguments = ["session_id": sessionID.uuidString, "job_id": record.id.uuidString]
+        let prefix = try bridge.read("command_status", arguments: arguments)
+        try require(prefix["next_offset"] as? Int == 16384 && prefix["can_execute_next_command"] as? Bool == false,
+                    "Unexpected first page")
+        for _ in 0..<2 {
+            let skipped = try bridge.read("discard_output", arguments: arguments)
+            try require(skipped["skipped_bytes"] as? Int == 255 * 16384 &&
+                        skipped["output"] as? String == "" && record.deliveredOffset == 16384 &&
+                        skipped["output_complete"] as? Bool == false &&
+                        skipped["all_retained_output_delivered"] as? Bool == false &&
+                        skipped["can_execute_next_command"] as? Bool == true,
+                        "Discard counted unread pages as delivered or blocked recovery")
+        }
         bridge.setAlwaysAllowExecution(sessionID, enabled: false)
         let follow = try bridge.read("execute_command", arguments: ["session_id": sessionID.uuidString, "command": "pwd", "reason": "Narrow query"])
         try require(follow["state"] as? String == "awaiting_approval", "Truncation prevented recovery or bypassed approval")

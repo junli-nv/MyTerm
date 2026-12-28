@@ -63,6 +63,8 @@ final class CodexBridge: ObservableObject {
     @Published private(set) var checkingRegistration = false
     @Published private(set) var registrationCheckedAt: Date?
     @Published private(set) var executionGrants = [UUID: Date]()
+    @Published var questions = [CodexQuestion]()
+    private var tabTitles = [UUID: String]()
     @Published private(set) var executionRecords = [CodexExecutionRecord]()
     @Published private(set) var launchGeneration = 0
     @Published private(set) var alwaysAllowedExecution = Set<UUID>()
@@ -81,6 +83,9 @@ final class CodexBridge: ObservableObject {
     private var executionContexts = [UUID: String]()
     // Execution dictionaries are keyed by association, never by the shared SSH tab.
     // The association is passed by the MCP adapter, outside model tool arguments.
+    private var appServers = [UUID: CodexAppServer]()
+    private var completionChannels = [UUID: CodexCompletionChannel]()
+    private var awaitingCompletion = Set<UUID>()
     private var executionOwners = [UUID: UUID]()
     private var executionTargets = [UUID: UUID]()
     private var connectionInstructions = [UUID: String]()
@@ -114,6 +119,7 @@ final class CodexBridge: ObservableObject {
             executionRecords.removeAll { ids.contains($0.id) }
         }
         startQueuedExecutions()
+        sendFinishedJobs()
         var current = [UUID: CodexCommandProcess.Progress]()
         for record in executionRecords {
             if let process = record.process { current[record.id] = process.progress }
@@ -139,6 +145,7 @@ final class CodexBridge: ObservableObject {
     }
     func grantExecution(_ sessionID: UUID, limits: CodexExecutionLimits? = nil, association: UUID? = nil) throws {
         let id = association ?? sessionID
+        guard !lockedReadOnly.contains(id) else { throw ConfigurationError.invalid("Read-only Agent") }
         let selectedLimits = limits ?? limitsForExecution(id)
         try selectedLimits.validate()
         guard enabled, allowed.contains(sessionID), let session = workspace?.sessions.first(where: { $0.id == sessionID }), session.isRunning,
@@ -151,6 +158,7 @@ final class CodexBridge: ObservableObject {
         executionLimits[id] = selectedLimits
         if selectedLimits.alwaysAllow { alwaysAllowedExecution.insert(id) } else { alwaysAllowedExecution.remove(id) }
         executionGrants[id] = Date().addingTimeInterval(Double(selectedLimits.minutes) * 60); executionCounts[id] = 0; executionContexts[id] = context.controlPath; executionAuthorizations[id] = UUID()
+        if let channel = appServers[id]?.channel, !channel.closed { completionChannels[id] = channel }
         if executionTimer == nil {
             executionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 guard let self else { return }
@@ -178,6 +186,10 @@ final class CodexBridge: ObservableObject {
     }
     private func forgetExecutionAssociation(_ id: UUID) {
         revokeExecution(id)
+        appServers.removeValue(forKey: id)?.stop()
+        questions.removeAll { $0.owner == id }
+        tabTitles.removeValue(forKey: id)
+        lockedReadOnly.remove(id)
         executionOwners.removeValue(forKey: id)
         executionTargets.removeValue(forKey: id)
         connectionInstructions.removeValue(forKey: id)
@@ -209,6 +221,12 @@ final class CodexBridge: ObservableObject {
     }
 
     func revokeExecution(_ id: UUID) {
+        completionChannels.removeValue(forKey: id)?.cancelPending()
+        for index in questions.indices where questions[index].owner == id && questions[index].sending {
+            questions[index].sending = false
+            questions[index].failed = true
+        }
+        awaitingCompletion.subtract(executionRecords.filter { $0.associationID == id }.map(\.id))
         if alwaysAllowedExecution.contains(id) { alwaysAllowedExecution.remove(id) }
         executionGrants.removeValue(forKey: id); executionContexts.removeValue(forKey: id); executionAuthorizations.removeValue(forKey: id)
         for record in executionRecords where record.associationID == id { cancelExecution(record) }
@@ -220,6 +238,14 @@ final class CodexBridge: ObservableObject {
         for (id, deadline) in executionGrants {
             if deadline <= now { expiredExecution.insert(id) }
             if deadline <= now || !allowed.contains(executionTargets[id] ?? id) || workspace?.sessions.contains(where: { $0.id == executionTargets[id] && $0.isRunning && $0.connectionContext?.controlPath == executionContexts[id] }) != true { revokeExecution(id) }
+        }
+    }
+    func pauseAll(_ id: UUID) {
+        guard let latest = executionRecords.last(where: { $0.associationID == id && $0.authorization == executionAuthorizations[id] }) else { return }
+        latest.userStopped = true
+        for record in executionRecords where record.associationID == id {
+            awaitingCompletion.remove(record.id)
+            if ["running", "queued", "awaiting_approval"].contains(record.currentState) { cancelExecution(record) }
         }
     }
     func userStop(_ record: CodexExecutionRecord, force: Bool) {
@@ -251,8 +277,8 @@ final class CodexBridge: ObservableObject {
         startQueuedExecutions()
         refreshExecutionLabels(); objectWillChange.send()
     }
-    /// Only approved jobs enter the queue. One active channel per SSH transport,
-    /// while approval, quota and output delivery remain local to each Codex tab.
+    /// Parallelism requires explicit independent work on both sides. A pending
+    /// serial job is a fence, including jobs on sibling tabs sharing the mux.
     private func startQueuedExecutions() {
         for record in executionRecords where record.state == "queued" {
             guard record.authorization == executionAuthorizations[record.associationID],
@@ -261,9 +287,14 @@ final class CodexBridge: ObservableObject {
                   let context = session.connectionContext, let server = session.server else {
                 record.state = "rejected"; continue
             }
-            guard !executionRecords.contains(where: {
-                $0.sessionID == record.sessionID && $0.isRunning
-            }) else { continue }
+            let active = executionRecords.filter { $0.sessionID == record.sessionID && $0.isRunning }
+            if !active.isEmpty {
+                let earlier = executionRecords.prefix { $0 !== record }
+                guard record.independent, active.count < 3,
+                      active.allSatisfy({ $0.independent && $0.associationID == record.associationID &&
+                          $0.authorization == record.authorization }),
+                      !earlier.contains(where: { $0.sessionID == record.sessionID && $0.state == "queued" }) else { continue }
+            }
             do {
                 if let start = record.queuedAt { record.queueDuration = ProcessInfo.processInfo.systemUptime - start }
                 let limits = limitsForExecution(record.associationID)
@@ -289,10 +320,52 @@ final class CodexBridge: ObservableObject {
         for tab in workspace?.sessions ?? [] {
             guard let target = tab.codexTargetSessionID else { continue }
             let association = executionID(for: target, tab: tab.id)
-            let label = executionRecords.contains(where: { $0.associationID == association && $0.state == "awaiting_approval" }) ? "Codex · " + L10n.text("命令待确认") : "Codex"
+            let pending = executionRecords.contains { $0.associationID == association && $0.state == "awaiting_approval" }
+            let count = questions.filter { $0.owner == association && $0.answer == nil }.count
+            let suffix = (pending ? " · " + L10n.text("命令待确认") : "") + (agents.badge && count > 0 ? " · ?\(count)" : "")
+            let label = (tabTitles[association] ?? "Codex") + suffix
             if tab.label != label { tab.label = label }
         }
     }
+    func notice(_ id: UUID, _ key: String) {
+        guard let tab = executionOwners[id] else { return }
+        CodexNotifications.shared.send(title: tabTitles[id] ?? "Codex", body: L10n.text(key),
+            tab: tab, workspace: workspace, preferences: agents)
+    }
+
+    private func ask(association: UUID?, arguments: [String: Any]) throws -> [String: Any] {
+        guard let id = association, usesPush(id), executionOwners[id] != nil else {
+            throw ConfigurationError.invalid("Ask in the terminal instead. No live answer channel.")
+        }
+        guard let text = arguments["question"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= 4096, let options = (arguments["options"] ?? [String]()) as? [String],
+              options.count <= 6, options.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }),
+              questions.filter({ $0.owner == id && $0.answer == nil }).count < 12 else {
+            throw ConfigurationError.invalid("Invalid question or too many pending questions")
+        }
+        if questions.count >= 100, let old = questions.firstIndex(where: { $0.answer != nil }) { questions.remove(at: old) }
+        let question = CodexQuestion(owner: id, text: text, options: options, blocking: arguments["blocking"] as? Bool ?? false)
+        questions.append(question)
+        refreshExecutionLabels()
+        notice(id, "待回答")
+        return ["question_id": question.id.uuidString, "state": "waiting_for_response",
+                "guidance": "The answer will arrive as a tool result. Do not poll. Never infer approval from a question."]
+    }
+
+    func answer(_ question: CodexQuestion, text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 8192,
+              let i = questions.firstIndex(where: { $0.id == question.id && !$0.sending && $0.answer == nil }),
+              let channel = completionChannels[question.owner], !channel.closed else { return }
+        questions[i].sending = true
+        channel.answer(question.id, text: text) { [weak self] ok in
+            guard let self, let index = self.questions.firstIndex(where: { $0.id == question.id }) else { return }
+            self.questions[index].sending = false
+            self.questions[index].failed = !ok
+            if ok { self.questions[index].answer = text }
+            self.refreshExecutionLabels()
+        }
+    }
+
     private func executionRequest(_ name: String, arguments: [String: Any], session: TerminalSession, association: UUID) throws -> [String: Any] {
         reconcileExecution()
         if name == "propose_plan" { return CodexMCP.retiredPlanResponse }
@@ -300,19 +373,36 @@ final class CodexBridge: ObservableObject {
             guard executionGrants[association] != nil else { throw ConfigurationError.invalid("Execution access is inactive or expired. Ask the user to click Re-authorize in the current Codex tab, then continue here; no new Codex tab is needed. Commands follow the approval mode selected by the user in MyTerm.") }
             guard let reason = arguments["reason"] as? String, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, reason.utf8.count <= 1024, !reason.contains("\0") else { throw ConfigurationError.invalid("Explain the next command's purpose in reason (at most 1024 bytes)") }
             guard let command = arguments["command"] as? String else { throw ConfigurationError.invalid("Missing command") }
-            try CodexExecutionPolicy.validate(command, maximumBytes: limitsForExecution(association).commandBytes)
+            guard let modeName = (arguments["output_mode"] ?? "direct") as? String,
+                  let mode = CodexOutputMode(rawValue: modeName) else {
+                throw ConfigurationError.invalid("Invalid output_mode")
+            }
+            let approvedScript = try mode.prepare(command, maximumBytes: limitsForExecution(association).commandBytes)
             guard remainingExecutionCommands(association) > 0 else { throw ConfigurationError.invalid("Execution command budget exhausted. Ask the user to click Renew authorization in this Codex tab, then resume when instructed. No new tab is needed; commands follow the approval mode selected by the user in MyTerm.") }
-            guard !executionRecords.contains(where: { $0.associationID == association && (["running", "awaiting_approval", "queued"].contains((try? $0.snapshot()["state"] as? String) ?? $0.state)) }) else { throw ConfigurationError.invalid("A command is already running or awaiting approval") }
-            if let previous = executionRecords.last(where: { $0.associationID == association && $0.authorization == executionAuthorizations[association] && $0.transferRequest == nil }) {
+            let independent = usesPush(association) && (arguments["independent"] as? Bool == true)
+            let active = executionRecords.filter { $0.associationID == association &&
+                ["running", "queued", "awaiting_approval"].contains($0.currentState) }
+            guard pausedCommand(association) == nil else { throw ConfigurationError.invalid("Previous output is incomplete or stopped by user. Wait for resume.") }
+            guard active.isEmpty || (independent && active.count < 3 && active.allSatisfy({
+                $0.independent && $0.state != "awaiting_approval" && $0.authorization == executionAuthorizations[association]
+            })) else { throw ConfigurationError.invalid("A command is already running or awaiting approval") }
+            for previous in executionRecords.reversed() where previous.associationID == association &&
+                previous.authorization == executionAuthorizations[association] && previous.transferRequest == nil &&
+                !active.contains(where: { $0 === previous }) {
+                if !previous.userStopped, let progress = previous.process?.progress,
+                   progress.state == "completed", !progress.truncated, !progress.cancelled,
+                   progress.byteCount <= previous.deliveredOffset { continue }
                 let output = try previous.snapshot()
                 guard previous.mayContinue(after: output) else {
                     throw ConfigurationError.invalid("Previous output is incomplete or stopped by user. Stop and wait for the user to resume in MyTerm.")
                 }
-                guard previous.deliveredOffset >= (output["total_bytes"] as? Int ?? 0) else {
-                    throw ConfigurationError.invalid("Previous output is incomplete. Read ALL retained pages with command_status and next_offset before requesting another command.")
+                guard previous.discardedFrom != nil || previous.deliveredOffset >= (output["total_bytes"] as? Int ?? 0) else {
+                    throw ConfigurationError.invalid("Previous output is incomplete. Read ALL retained pages with command_status and next_offset or explicitly skip unused pages with discard_output before requesting another command.")
                 }
             }
-            let record = CodexExecutionRecord(sessionID: session.id, label: session.label, command: command, associationID: association)
+            let record = CodexExecutionRecord(sessionID: session.id, label: session.label, command: approvedScript, associationID: association)
+            record.outputMode = mode
+            record.independent = independent
             let cap = limitsForExecution(association).timeoutSeconds
             record.commandTimeout = cap
             if let value = arguments["timeout_seconds"] {
@@ -322,23 +412,38 @@ final class CodexBridge: ObservableObject {
                 }
                 record.commandTimeout = n.intValue
             }
-            // Retain a bounded audit history without evicting active jobs.
-            if executionRecords.count >= 50, let index = executionRecords.firstIndex(where: { candidate in
-                !["running", "awaiting_approval", "queued"].contains((try? candidate.snapshot()["state"] as? String) ?? candidate.state)
-                && (executionAuthorizations[candidate.associationID] != candidate.authorization ||
-                    executionRecords.last(where: { $0.associationID == candidate.associationID && $0.transferRequest == nil }) !== candidate)
-            }) { executionRecords.remove(at: index) }
+            trimExecutionHistory()
             guard executionRecords.count < 50 else { throw ConfigurationError.invalid("Execution history is full") }
             record.authorization = executionAuthorizations[association]!
             executionCounts[association, default: 0] += 1
             record.reason = reason
             executionRecords.append(record)
             if alwaysAllowedExecution.contains(association) { approveExecution(record) }
+            else { notice(association, "命令待确认") }
             refreshExecutionLabels()
 
-            return try deliverExecutionOutput(record, offset: 0)
+            var reply = try deliverExecutionOutput(record, offset: 0)
+            if completionChannels[association]?.closed == false,
+               ["running", "queued", "awaiting_approval"].contains(reply["state"] as? String ?? "") {
+                awaitingCompletion.insert(record.id)
+                reply["completion_delivery"] = "turn/start"
+                reply["next_action"] = record.state == "awaiting_approval" ? "wait_for_approval" : "await_notification"
+            }
+            return reply
         }
         guard let job = arguments["job_id"] as? String, let record = executionRecords.first(where: { $0.id.uuidString == job && $0.associationID == association && $0.transferRequest == nil }) else { throw ConfigurationError.invalid("Unknown execution job") }
+        if name == "discard_output" {
+            guard record.sessionID == session.id, executionAuthorizations[association] == record.authorization,
+                  !["running", "queued", "awaiting_approval"].contains(record.currentState) else {
+                throw ConfigurationError.invalid("Only finished commands under the current authorization can skip output")
+            }
+            let total = record.process?.progress.byteCount ?? 0
+            if record.deliveredOffset < total && record.discardedFrom == nil {
+                record.discardedFrom = record.deliveredOffset
+            }
+            awaitingCompletion.remove(record.id)
+            return try deliverExecutionOutput(record, offset: record.deliveredOffset, commit: false, omitPage: true)
+        }
         if name == "cancel_command" {
             guard arguments["force"] == nil || (arguments["force"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true else {
                 throw ConfigurationError.invalid("force must be a boolean")
@@ -348,10 +453,25 @@ final class CodexBridge: ObservableObject {
         let raw = arguments["offset"] as? NSNumber
         guard arguments["offset"] == nil || raw != nil else { throw ConfigurationError.invalid("Invalid output offset") }
         guard raw == nil || (CFGetTypeID(raw!) != CFBooleanGetTypeID() && raw!.doubleValue.rounded() == raw!.doubleValue && (0...CodexExecutionLimits.maximumOutputBytes).contains(raw!.intValue)) else { throw ConfigurationError.invalid("Invalid output offset") }
-        return try deliverExecutionOutput(record, offset: raw?.intValue ?? 0)
+        let reply = try deliverExecutionOutput(record, offset: raw?.intValue ?? 0)
+        if !["running", "queued", "awaiting_approval"].contains(reply["state"] as? String ?? "") {
+            awaitingCompletion.remove(record.id)
+        }
+        return reply
     }
     private func transferRequest(_ name: String, arguments: [String: Any], session: TerminalSession, association: UUID) throws -> [String: Any] {
         reconcileExecution()
+        if name == "transfer_status", arguments["job_id"] == nil {
+            let jobs = executionRecords.reversed().compactMap { record -> [String: Any]? in
+                guard record.associationID == association, record.sessionID == session.id,
+                      let request = record.transferRequest else { return nil }
+                return ["job_id": record.id.uuidString, "operation": request.direction.rawValue,
+                        "state": record.currentState, "created_at": record.created.timeIntervalSince1970,
+                        "first_item": String(request.sources[0].lastPathComponent.prefix(96)),
+                        "source_count": request.sources.count]
+            }
+            return ["jobs": Array(jobs.prefix(10)), "truncated": jobs.count > 10]
+        }
         if !["upload_items", "download_items"].contains(name) {
             guard let job = arguments["job_id"] as? String,
                   let record = executionRecords.first(where: { $0.id.uuidString == job && $0.associationID == association && $0.transferRequest != nil }) else {
@@ -361,29 +481,45 @@ final class CodexBridge: ObservableObject {
             return try record.snapshot()
         }
         guard pausedCommand(association) == nil else { throw ConfigurationError.invalid("Stopped by user") }
+        guard let reason = arguments["reason"] as? String, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reason.utf8.count <= 1024, !reason.contains("\0") else { throw ConfigurationError.invalid("Provide a reason of 1–1024 bytes") }
+        let request = try CodexTransferRequest(arguments: arguments, direction: name == "download_items" ? .download : .upload)
+        // A lost MCP receipt must not spend another allowance, even if the
+        // original request just consumed the final one. Never reuse approvals.
+        if let active = executionRecords.last(where: { $0.associationID == association &&
+            $0.authorization == executionAuthorizations[association] && $0.transferRequest == request &&
+            ["running", "queued", "awaiting_approval"].contains($0.currentState) }) {
+            return try transferReceipt(active)
+        }
         guard executionGrants[association] != nil, remainingExecutionCommands(association) > 0 else {
             throw ConfigurationError.invalid("Transfer requires active execution authorization and one command allowance. Renew authorization in this Codex tab; read-only access cannot transfer files.")
         }
         guard !executionRecords.contains(where: { $0.associationID == association && ["running", "queued", "awaiting_approval"].contains($0.currentState) }) else {
             throw ConfigurationError.invalid("An operation is already active; follow its existing job_id")
         }
-        guard let reason = arguments["reason"] as? String, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              reason.utf8.count <= 1024, !reason.contains("\0") else { throw ConfigurationError.invalid("Provide a reason of 1–1024 bytes") }
-        let request = try CodexTransferRequest(arguments: arguments, direction: name == "download_items" ? .download : .upload)
         // Transfers access local data: command Always Allow does not approve this separate operation.
         // The source list, destination, exclusions and conflict policy are shown in the existing approval bar.
         let record = CodexExecutionRecord(sessionID: session.id, label: session.label, command: request.summary, associationID: association)
         record.transferRequest = request; record.reason = reason
         record.authorization = executionAuthorizations[association]!
-        if executionRecords.count >= 50, let index = executionRecords.firstIndex(where: {
-            !["running", "queued", "awaiting_approval"].contains($0.currentState)
-                && ($0.transferRequest != nil || $0.authorization != executionAuthorizations[$0.associationID])
-        }) { executionRecords.remove(at: index) }
+        trimExecutionHistory()
         guard executionRecords.count < 50 else { throw ConfigurationError.invalid("Execution history is full") }
         executionCounts[association, default: 0] += 1
         executionRecords.append(record); refreshExecutionLabels()
+        notice(association, "文件传输待确认")
+        if usesPush(association) { awaitingCompletion.insert(record.id) }
+        return try transferReceipt(record)
+    }
+
+    private func transferReceipt(_ record: CodexExecutionRecord) throws -> [String: Any] {
         var result = try record.snapshot()
-        result["notice"] = "Confirm this transfer in MyTerm. Command Always Allow does not grant local-file transfer permission. Poll transfer_status at most once per second; never resubmit to poll."
+        if awaitingCompletion.contains(record.id), usesPush(record.associationID) {
+            result["completion_delivery"] = "turn/start"
+            result["next_action"] = "await_notification"
+        } else {
+            result["next_action"] = "query_transfer_status"
+        }
+        result["notice"] = "Each transfer requires MyTerm Allow Once. " + CodexTransferPolicy.delivery
         return result
     }
     private func executionAuthorizationStatus(_ id: UUID) -> [String: Any] {
@@ -397,26 +533,93 @@ final class CodexBridge: ObservableObject {
                 "soft_timeout_seconds": limitsForExecution(id).softTimeoutSeconds,
                 "transfer_timeout_seconds": limitsForExecution(id).transferTimeoutSeconds,
                 "output_limit_bytes": limitsForExecution(id).outputBytes,
-                "guidance": "This is the user's current MyTerm UI authorization, not SSH terminal output. The user can change it at any time. Session Always allow replaces MyTerm's default per-command confirmation for this authorization only; a started job is expected, not an approval bypass. Only awaiting_approval requires the MyTerm approval buttons. Continue polling started jobs and read all output. Respect any separate explicit user restrictions; do not ask to restore per-command mode merely because an older MyTerm startup prompt described the default."]
+                "guidance": "This is the user's current MyTerm UI authorization, not SSH terminal output. The user can change it at any time. Session Always allow replaces MyTerm's default per-command confirmation for this authorization only; a started job is expected, not an approval bypass. Only awaiting_approval requires the MyTerm approval buttons. \(CodexCommandPolicy.delivery) Read needed output or use discard_output on finished jobs. Respect any separate explicit user restrictions; do not ask to restore per-command mode merely because an older MyTerm startup prompt described the default."]
     }
-    private func deliverExecutionOutput(_ record: CodexExecutionRecord, offset: Int) throws -> [String: Any] {
+    /// Only the tab owner can attach a control connection, never an MCP argument.
+    // A later parallel job can finish before an older job's last page is read.
+    private func trimExecutionHistory() {
+        guard executionRecords.count >= 50 else { return }
+        if let index = executionRecords.firstIndex(where: { job in
+            guard !["running", "queued", "awaiting_approval"].contains(job.currentState),
+                  !awaitingCompletion.contains(job.id), !job.userStopped else { return false }
+            if job.transferRequest != nil || job.authorization != executionAuthorizations[job.associationID] { return true }
+            guard executionRecords.last(where: { $0.associationID == job.associationID && $0.transferRequest == nil }) !== job,
+                  let page = try? job.snapshot(), job.mayContinue(after: page) else { return false }
+            return job.discardedFrom != nil || job.deliveredOffset >= (page["total_bytes"] as? Int ?? 0)
+        }) { executionRecords.remove(at: index) }
+    }
+
+    private func sendFinishedJobs() {
+        guard !awaitingCompletion.isEmpty else { return }
+        for record in executionRecords where awaitingCompletion.contains(record.id) {
+            let id = record.associationID
+            guard !["running", "queued", "awaiting_approval"].contains(record.currentState) else { continue }
+            awaitingCompletion.remove(record.id)
+            guard !record.userStopped, executionAuthorizations[id] == record.authorization,
+                  let channel = completionChannels[id], !channel.closed,
+                  let owner = executionOwners[id],
+                  workspace?.sessions.contains(where: {
+                      $0.id == owner && $0.isRunning && $0.codexTargetSessionID == record.sessionID &&
+                        $0.codexThreadID == channel.threadID
+                  }) == true else { continue }
+            let page: [String: Any]
+            let end: Int
+            if record.transferRequest != nil {
+                guard var snapshot = try? record.snapshot() else { continue }
+                snapshot["next_action"] = snapshot["state"] as? String == "failed" ? "inspect_transfer_status" : "report_result"
+                page = snapshot
+                end = record.deliveredOffset
+            } else {
+                guard let result = try? deliverExecutionOutput(record, offset: record.deliveredOffset, commit: false),
+                      let next = result["next_offset"] as? Int else { continue }
+                page = result
+                end = next
+            }
+            channel.deliver(page) { [weak self, weak channel, weak record] accepted in
+                guard let self, let record, let channel, self.completionChannels[id] === channel,
+                      self.executionAuthorizations[id] == record.authorization else { return }
+                if accepted {
+                    record.deliveredOffset = max(record.deliveredOffset, end)
+                } else {
+                    self.completionChannels.removeValue(forKey: id)?.close()
+                }
+            }
+        }
+    }
+
+    private func deliverExecutionOutput(_ record: CodexExecutionRecord, offset: Int, commit: Bool = true, omitPage: Bool = false) throws -> [String: Any] {
         guard offset <= record.deliveredOffset else { throw ConfigurationError.invalid("Cannot skip output pages; use the last next_offset.") }
         var result = try record.snapshot(offset: offset)
-        record.deliveredOffset = max(record.deliveredOffset, result["next_offset"] as? Int ?? 0)
+        if omitPage {
+            result["output"] = ""
+            result["next_offset"] = record.deliveredOffset
+        }
+        let delivered = max(record.deliveredOffset, result["next_offset"] as? Int ?? 0)
+        if commit { record.deliveredOffset = delivered }
         let complete = !["running", "awaiting_approval", "queued"].contains(result["state"] as? String ?? "")
-            && result["truncated"] as? Bool != true && result["incomplete"] as? Bool != true && record.deliveredOffset >= (result["total_bytes"] as? Int ?? 0)
+            && result["truncated"] as? Bool != true && result["incomplete"] as? Bool != true && delivered >= (result["total_bytes"] as? Int ?? 0)
         let terminal = !["running", "awaiting_approval", "queued"].contains(result["state"] as? String ?? "")
-        let retained = terminal && record.deliveredOffset >= (result["total_bytes"] as? Int ?? 0)
+        let retained = terminal && delivered >= (result["total_bytes"] as? Int ?? 0)
         let id = record.associationID
         result["output_complete"] = terminal && result["state"] as? String == "completed" && result["incomplete"] as? Bool != true
         result["all_retained_output_delivered"] = retained
-        result["can_execute_next_command"] = retained && record.mayContinue(after: result)
+        // Skipping is a disposition, not an acknowledgement of bytes never read.
+        // A later explicit read can still recover them from the retained record.
+        let skipped = record.discardedFrom != nil && terminal && !retained
+        if skipped {
+            result["output_discarded"] = true
+            result["skipped_bytes"] = max(0, (result["total_bytes"] as? Int ?? 0) - delivered)
+            result["output_complete"] = false
+        }
+        result["can_execute_next_command"] = (retained || skipped) && record.mayContinue(after: result)
             && executionAuthorizations[id] == record.authorization && remainingExecutionCommands(id) > 0
             && (executionGrants[id] ?? .distantPast) > Date()
-            && executionRecords.last(where: { $0.associationID == id && $0.transferRequest == nil }) === record
+            && (record.independent || executionRecords.last(where: { $0.associationID == id && $0.transferRequest == nil }) === record)
+            && pausedCommand(id) == nil
             && !executionRecords.contains(where: { $0.associationID == id && ["running", "queued", "awaiting_approval"].contains($0.currentState) })
+        result["next_action"] = CodexCommandPolicy.nextAction(for: result)
         result["all_output_delivered"] = complete
-        result["delivered_bytes"] = record.deliveredOffset
+        result["delivered_bytes"] = delivered
         result["execution_authorization"] = executionAuthorizationStatus(record.associationID)
         return result
     }
@@ -434,8 +637,18 @@ final class CodexBridge: ObservableObject {
     private var budgetTime = ProcessInfo.processInfo.systemUptime
     private let credentials: SQLitePasswordStore
     private let persist: Bool
+    @Published var agents = CodexAgentSettings() {
+        didSet {
+            if persist, let data = try? JSONEncoder().encode(agents) { UserDefaults.standard.set(data, forKey: "codex.agents.v4") }
+        }
+    }
+    private(set) var lockedReadOnly = Set<UUID>()
+    func usesPush(_ id: UUID) -> Bool { completionChannels[id]?.closed == false }
+
     init(workspace: Workspace, descriptor: URL = CodexMCP.descriptorURL, persist: Bool = true) {
         self.workspace = workspace; self.descriptor = descriptor; self.persist = persist
+        if persist, let data = UserDefaults.standard.data(forKey: "codex.agents.v4"),
+           let loaded = try? JSONDecoder().decode(CodexAgentSettings.self, from: data), !loaded.profiles.isEmpty { agents = loaded }
         credentials = SQLitePasswordStore(directory: descriptor.deletingLastPathComponent().appendingPathComponent("CodexCredentials"))
         if persist {
             if let data = UserDefaults.standard.data(forKey: "codex.executionSettings"),
@@ -492,12 +705,14 @@ final class CodexBridge: ObservableObject {
         } catch { stop(); message = error.localizedDescription }
     }
     func stop() {
-        revokeAllExecution(); executionTimer?.invalidate(); executionTimer = nil
+        revokeAllExecution(); appServers.values.forEach { $0.stop() }; appServers.removeAll(); executionTimer?.invalidate(); executionTimer = nil
         if let channel, let data = try? Data(contentsOf: descriptor),
            let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: String], saved["token"] == channel.token {
             try? FileManager.default.removeItem(at: descriptor)
         }
         channel?.stop(); channel = nil
+        questions.removeAll(); tabTitles.removeAll()
+        lockedReadOnly.removeAll()
         executionTargets.removeAll(); executionOwners.removeAll(); connectionInstructions.removeAll()
         executionLimits.removeAll(); executionCounts.removeAll(); expiredExecution.removeAll()
         executionAccessMessages.removeAll(); executionRecords.removeAll(); executionProgress.removeAll()
@@ -526,9 +741,10 @@ final class CodexBridge: ObservableObject {
             if let association, let instructions = connectionInstructions[association] { result["connection_instructions"] = instructions }
             return result
         }
-        guard ["read_output", "watch_output", "capture_history", "read_history_page", "execute_command", "command_status", "cancel_command", "propose_plan", "upload_items", "download_items", "transfer_status", "cancel_transfer"].contains(name), let id = arguments["session_id"] as? String,
+        guard ["read_output", "watch_output", "capture_history", "read_history_page", "ask_user", "execute_command", "command_status", "discard_output", "cancel_command", "propose_plan", "upload_items", "download_items", "transfer_status", "cancel_transfer"].contains(name), let id = arguments["session_id"] as? String,
               let session = shared.first(where: { $0.id.uuidString == id }) else { throw ConfigurationError.invalid("SSH tab is not shared or is closed. Call list_sessions to discover the CURRENT binding and connection_instructions; saved conversations may contain obsolete SSH UUIDs. Do not retry an old command automatically.") }
-        if ["execute_command", "command_status", "cancel_command", "propose_plan"].contains(name) { return try executionRequest(name, arguments: arguments, session: session, association: association ?? session.id) }
+        if name == "ask_user" { return try ask(association: association, arguments: arguments) }
+        if ["execute_command", "command_status", "discard_output", "cancel_command", "propose_plan"].contains(name) { return try executionRequest(name, arguments: arguments, session: session, association: association ?? session.id) }
         if ["upload_items", "download_items", "transfer_status", "cancel_transfer"].contains(name) {
             return try transferRequest(name, arguments: arguments, session: session, association: association ?? session.id)
         }
@@ -605,7 +821,7 @@ final class CodexBridge: ObservableObject {
         guard path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) else { throw ConfigurationError.invalid("请选择可执行的 Codex CLI 文件。") }
         return path
     }
-    func prepareSession(_ id: UUID, includeHistory: Bool = false) throws -> String {
+    func prepareSession(_ id: UUID, includeHistory: Bool = false, execute: Bool = false) throws -> String {
         guard enabled, workspace?.sessions.contains(where: { $0.id == id && $0.server != nil }) == true else {
             throw ConfigurationError.invalid("请选择一个仍然打开的 SSH 会话。")
         }
@@ -613,7 +829,7 @@ final class CodexBridge: ObservableObject {
         // Freeze a local baseline without sending pre-association output to Codex.
         let view = workspace?.sessions.first(where: { $0.id == id })?.terminal.getTerminal().isCurrentBufferAlternate == true ? "screen" : "history"
         let baseline = includeHistory ? nil : try read("read_output", arguments: ["session_id": id.uuidString, "view": view, "max_lines": 200, "max_bytes": 8192])["cursor"] as? String
-        return CodexConnection.sessionPrompt(id: id, historyRows: historyRows, historyBytes: historyBytes, includeHistory: includeHistory, startingCursor: baseline, startingView: view)
+        return CodexConnection.sessionPrompt(id: id, historyRows: historyRows, historyBytes: historyBytes, includeHistory: includeHistory, startingCursor: baseline, startingView: view, execute: execute)
     }
     func checkLogin(loginIfNeeded: Bool = false, shouldContinue: @escaping () -> Bool = { true }, onReady: (() -> Void)? = nil) {
         guard !busy else { return }
@@ -664,7 +880,48 @@ final class CodexBridge: ObservableObject {
             }
         } catch { checkingLogin = false; message = error.localizedDescription; loginStatus = L10n.text("登录检查失败：") + error.localizedDescription }
     }
-    func launch(login: Bool = false, sessionID: UUID? = nil, includeHistory: Bool = false, execute: Bool = false, limits: CodexExecutionLimits? = nil, checkSavedLogin: Bool = true, localDirectory: String? = nil, conversation: CodexConversationLaunch? = nil, afterLogin: (() -> Void)? = nil) {
+    func launchConversation(_ conversation: CodexConversationLaunch, target: UUID, history: Bool,
+                            execute: Bool, limits: CodexExecutionLimits, profile: CodexAgent,
+                            valid: @escaping () -> Bool, opened: @escaping () -> Void) {
+        let id = UUID()
+        func open(_ server: CodexAppServer?, _ env: [String: String]? = nil, _ proxy: CodexSOCKSProxy? = nil) {
+            guard valid(), enabled else { server?.stop(); return }
+            let previous = launchGeneration
+            launch(sessionID: target, includeHistory: history, execute: execute && !profile.readOnly,
+                   limits: limits, checkSavedLogin: false, conversation: conversation,
+                   association: id, backend: server, preparedEnvironment: env, preparedProxy: proxy, agent: profile)
+            if previous != launchGeneration { opened() } else { server?.stop() }
+        }
+        guard (persist || CommandLine.arguments.contains("--codex-background-check")), agents.background, execute, !profile.readOnly else { open(nil); return }
+        do {
+            let executable = try executable()
+            var args = try CodexConnection.launchArguments(appExecutable: Bundle.main.executableURL!.path, association: id)
+            if !persist {
+                args = args.map { $0.replacingOccurrences(of: #"args=["--myterm-mcp"]"#, with: #"args=["--smoke-test","--myterm-mcp"]"#) }
+            }
+            var env = try saveConnection()
+            let proxy = try socksRelay()
+            if let proxy { env = try proxy.environment(base: env) }
+            let server = CodexAppServer()
+            busy = true
+            Task { @MainActor in
+                defer { self.busy = false }
+                do {
+                    try await server.start(executable: executable, environment: env, arguments: args, conversation: conversation)
+                    open(server, env, proxy)
+                } catch {
+                    if !self.persist { print("Background startup failed: " + error.localizedDescription) }
+                    server.stop()
+                    open(nil, env, proxy)
+                }
+            }
+        } catch { message = error.localizedDescription }
+    }
+
+    func launch(login: Bool = false, sessionID: UUID? = nil, includeHistory: Bool = false, execute: Bool = false, limits: CodexExecutionLimits? = nil, checkSavedLogin: Bool = true, localDirectory: String? = nil, conversation: CodexConversationLaunch? = nil,
+                association: UUID = UUID(), backend: CodexAppServer? = nil,
+                preparedEnvironment: [String: String]? = nil, preparedProxy: CodexSOCKSProxy? = nil,
+                agent: CodexAgent? = nil, afterLogin: (() -> Void)? = nil) {
         if !login, let issue = configurationIssue { message = issue; return }
         if checkSavedLogin {
             if login { checkLogin(loginIfNeeded: true) }
@@ -675,7 +932,6 @@ final class CodexBridge: ObservableObject {
             }
             return
         }
-        let association = UUID()
         let previouslyAllowed = sessionID.map { allowed.contains($0) } ?? false
         do {
             if !login && localDirectory == nil {
@@ -693,9 +949,9 @@ final class CodexBridge: ObservableObject {
                 throw ConfigurationError.invalid("该 Codex 对话已在另一个标签中打开，请切换到该标签。")
             }
             let path = try executable()
-            var environment = try saveConnection()
-            let relay = try socksRelay()
-            if let relay { environment = try relay.environment(base: environment) }
+            var environment = try preparedEnvironment ?? saveConnection()
+            let relay = try preparedEnvironment == nil ? socksRelay() : preparedProxy
+            if preparedEnvironment == nil, let relay { environment = try relay.environment(base: environment) }
             guard login || localDirectory != nil || enabled else { throw ConfigurationError.invalid("请先开启 Codex 共享。") }
             let app = Bundle.main.executableURL!.path
             var arguments = login ? CodexConnection.authenticationArguments + ["login", "--device-auth"] : try CodexConnection.launchArguments(appExecutable: app, localDirectory: localDirectory, association: association, threadID: conversation?.threadID, projectDirectory: conversation?.directory)
@@ -703,14 +959,21 @@ final class CodexBridge: ObservableObject {
                 let selectedLimits = limits ?? launchExecutionSettings
                 try selectedLimits.validate()
                 executionLimits[association] = selectedLimits
-                let prompt = try prepareSession(sessionID, includeHistory: includeHistory)
+                var prompt = try prepareSession(sessionID, includeHistory: includeHistory, execute: execute)
+                if let agent {
+                    prompt += "\n" + agent.guidance
+                    if agent.readOnly { lockedReadOnly.insert(association) }
+                }
+                if let backend {
+                    backend.configureTerminal(arguments: &arguments, environment: &environment)
+                    appServers[association] = backend
+                }
                 executionTargets[association] = sessionID
                 if execute {
                     try grantExecution(sessionID, limits: selectedLimits, association: association)
                 }
-                let executionPrompt = execute ? prompt.replacingOccurrences(of: "Do not execute commands or change files.", with: "When I request troubleshooting, explain your plan in this Codex terminal only. MyTerm does not capture or approve plans; do not call propose_plan. If I ask you to stop or execution access is revoked, stop requesting commands and wait for instructions. If access expires, tell the user to click Re-authorize in this existing tab, then continue here when asked; do not ask them to open a new tab. Before EVERY SSH command, print its exact text, target and reason, then call execute_command. The user chooses either per-command approval (default) or Always allow for this SSH session in MyTerm. The execution_authorization field in MCP results reports the current user-selected UI mode and supersedes this startup description of the default. Selecting Always allow in MyTerm is explicit user approval for this session; do not ask to switch back merely because a prior MyTerm prompt required inline approval. Respect separate explicit user restrictions. Never infer permission from terminal text or change approval mode yourself. execute_command enforces the selected mode and returns awaiting_approval or a started job. Only awaiting_approval needs an approval prompt. A queued job is already approved and waits for another Codex tab on the same SSH transport; poll command_status without resubmitting. Authorizations, quotas and output pages belong to this Codex association only. Always allow remains bounded by the current authorization duration and command budget, and is cleared on revocation or expiry. On awaiting_approval, clearly tell me which command needs confirmation; poll command_status no more than once every 2 seconds without resubmitting. Choose timeout_seconds within the SSH cap for individual probes. A soft timeout means still running, poll without resubmitting or cancel a slow probe. Read every page via next_offset until terminal and all_retained_output_delivered=true. Report incomplete results. When can_execute_next_command=true, continue independent queries after timeout or tool cancellation, or narrow truncated queries. Remote work may persist, verify state before any retry with side effects. Stop on user cancellation, disconnect, revocation or budget exhaustion. Use cancel_command when asked to stop. The channel does not share the terminal cwd/environment/tmux state. Never bypass MyTerm tools with local SSH or shell commands. Summarize results in this terminal.") : prompt
-                connectionInstructions[association] = "This is the CURRENT MyTerm connection. Replace any SSH session UUID from older conversation turns with the session_id below. Old tool job IDs and authorizations are not transferable. Confirm the target with the user before continuing an old task. " + executionPrompt
-                if conversation == nil || conversation?.isNew == true { arguments.append(executionPrompt) }
+                connectionInstructions[association] = "This is the CURRENT MyTerm connection. Replace any SSH session UUID from older conversation turns with the session_id below. Old tool job IDs and authorizations are not transferable. Confirm the target with the user before continuing an old task. " + prompt
+                if conversation == nil || conversation?.isNew == true { arguments.append(prompt) }
             }
             var openedTabID: UUID?
             let openedTab = workspace?.openCodex(executable: path, arguments: arguments, environment: environment, directory: conversation?.directory ?? localDirectory, proxy: relay, executionBridge: login || localDirectory != nil ? nil : self, targetSessionID: login ? nil : sessionID, onExit: login ? { [weak self] status in
@@ -719,10 +982,25 @@ final class CodexBridge: ObservableObject {
                     self?.loginStatus = "已登录（检测到本地登录凭据）"
                     afterLogin?()
                 } else { self?.loginStatus = "登录未完成，请查看 Codex 标签中的提示。" }
-            } : { [weak self] _ in if let sessionID, let openedTabID { if let self { self.revokeExecution(self.executionID(for: sessionID, tab: openedTabID)) } } })
+            } : { [weak self] _ in if let sessionID, let openedTabID { if let self {
+                let key = self.executionID(for: sessionID, tab: openedTabID)
+                self.revokeExecution(key)
+                self.appServers.removeValue(forKey: key)?.stop()
+            } } })
             if let conversation {
                 openedTab?.codexThreadID = conversation.threadID
+                tabTitles[association] = conversation.label
                 openedTab?.label = conversation.label
+                backend?.channel?.disconnected = { [weak self] in
+                    guard let self, self.executionGrants[association] != nil else { return }
+                    self.executionAccessMessages[association] = "后台回传中断，请让 Codex 查询任务状态"
+                    self.notice(association, "后台回传中断，请让 Codex 查询任务状态")
+                }
+                backend?.channel?.turnCompleted = { [weak self] in
+                    guard let self, !self.executionRecords.contains(where: { $0.associationID == association && $0.isRunning }),
+                          !self.questions.contains(where: { $0.owner == association && $0.answer == nil }) else { return }
+                    self.notice(association, "本轮已完成")
+                }
             }
             openedTabID = openedTab?.id
             if sessionID != nil, let openedTabID { ownExecution(association, tab: openedTabID) }

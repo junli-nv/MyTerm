@@ -46,6 +46,7 @@ enum CodexCancellationCheck {
             let stalled = try query("printf waiting; sleep 5")
             let partial = try finish(stalled)
             try require(partial["output"] as? String == "waiting" && partial["incomplete"] as? Bool == true, "missing partial query")
+            try require(partial["next_action"] as? String == "verify_and_continue", "unknown remote state lost")
             let next = try finish(query("printf node-004-on"))
             try require(next["output"] as? String == "node-004-on", "timeout blocked independent query")
             try require(partial["all_retained_output_delivered"] as? Bool == true && partial["can_execute_next_command"] as? Bool == true, "missing timeout recovery state")
@@ -55,6 +56,10 @@ enum CodexCancellationCheck {
             let failure = try finish(slow)
             try require(failure["exit_code"] as? Int32 == 1 && failure["output_complete"] as? Bool == true &&
                         failure["output"] as? String == "BMC-timeout", "remote exit lost after soft reminder")
+            let internalTimeout = try finish(query("printf timeout; exit 124"))
+            try require(internalTimeout["exit_code"] as? Int32 == 124 &&
+                        internalTimeout["timed_out"] as? Bool == false &&
+                        internalTimeout["next_action"] as? String == "continue", "inner timeout treated as a stop")
             let short = try query("sleep 5")
             try require(try finish(short)["state"] as? String == "timed_out", "shorter command cap ignored")
             let cancelled = try query("sleep 5")

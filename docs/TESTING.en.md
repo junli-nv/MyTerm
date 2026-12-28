@@ -4,6 +4,13 @@
 
 Codex execution configuration regression checks cover command byte bounds, settings serialization and backup validation, nested JSON transport for larger requests, output paging beyond 1 MiB, incomplete reasons, approval modes and renewal isolation, plus bilingual control rows and scrolling configuration forms.
 
+## 4.0 Codex regression coverage
+
+- The shared background test uses the stdio MCP adapter and authenticated loopback SFTP. Fill the 50-record history, submit downloads and uploads, verify pending approval and no early writes, recover the ID, repeat without spending quota, check cross-tab isolation, approve via the bridge and compare bytes. Check automatic completion and failure delivery, retained error details and unknown IDs. The approval action is simulated.
+- Shared window checks verify the default operations profile, server read-only binding, one-time development override, timeout guidance, Codable round-trip, bilingual approvals and scrollback followed by Chinese input. Verify on-device that saving survives restart, Cancel discards changes, Markdown import/export preserves text, read-only hides execution, and all reporting and failure preferences affect new conversations.
+- Background delivery and question badges default on. Notifications and sound default off. With the real CLI, a synthetic provider and loopback SSH, check two independent jobs, new input before completion, automatic continuation, structured answers, revocation and renewal. Manually compare background off and unsupported CLI fallback. Toggle badges, notification permission and sound independently. Click a notification and verify tab selection.
+- Verify long output with remote files and counts, explicit page dismissal and retained cursor. Physical trackpad scrolling, marked text, production clusters, model choices, installed-app settings and system notifications require separate acceptance.
+
 ## Full regression entry point
 
 Run from the repository root. Requires a macOS GUI session, Swift, system OpenSSH/SFTP, Codex CLI, tmux, lrzsz, and a separate Python environment with `scripts/requirements-password-test.txt` installed. Missing dependencies fail rather than silently skipping suites. Rebuild `MyTermChecks` for the selected configuration after core, vendor or test source changes; the runner rejects a core binary older than those Swift sources and an app older than its Swift sources. This timestamp guard prevents a common stale-binary mistake, but does not prove source identity when timestamps have been preserved or altered.

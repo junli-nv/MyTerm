@@ -317,3 +317,21 @@ Implementation followed approval of the Settings prototype. The preference defau
 SSH defaults, launch overrides and live grants are separate. Preserve old timeout values for command and transfer caps. Require terminal status and delivery of retained output before independent queries. Remote completion remains unknown after timeout. Manual stops require user resumption. See [Codex integration](CODEX-INTEGRATION.en.md).
 
 Automatic SSH tries the key first, then reuses the saved password or prompts. Successful remembered changes update the same entry. Never use terminal text to decide whether to resubmit a password. Only the local OpenSSH diagnostic channel can signal key exhaustion before a challenge. Preserve credentials on cancellation.
+
+## 2026-12-28 · MyTerm 4.0
+
+The user approved the prototype and testing for 4.0 (220). The initial validation was isolated from the running 3.5.7. See the build 221 entry for the revised installation window.
+
+New and resumed SSH conversations share versioned MyTerm instructions that preserve explicit user restrictions. Execution replies include advisory `next_action` values. The bridge still enforces grants and pagination. Exit code 124 or timeout text in output alone does not indicate a MyTerm hard timeout.
+
+Execution tabs default to one authenticated loopback App Server per tab. Verify read-only sandbox, thread ID and directory before native CLI resume. Acknowledged turn/start.toolOutput advances only the matching job cursor. No automatic retries on lost acknowledgement. Initialization failure falls back to polling. Up to three explicitly independent jobs share one grant. The real CLI with a simulated provider and loopback SSH accepted more input while two jobs ran, received results and answered a structured question. Live model, production cluster, physical keyboard and macOS notification behavior remain unverified.
+
+MyTerm 4.0 adds opt-in remote redirection via `remote_file` and `remote_summary`. Filter existing logs on the host. For finished jobs `discard_output` waives remaining pages while preserving the actual cursor and unread status. This cannot undo network traffic or cancel a remote job. Regression checks cover reading one page of 4 MiB, skipping 255 pages, continuing under the same grant and preserving remote stderr and exit status. Isolated Debug bridge and loopback SSH checks covered these cases. Output mode selection by a live model on an actual cluster is still unverified.
+
+The isolated Debug and Release suites and the packaging checks on Debug, Release and a copy from the mounted DMG passed. The previous input handler left a reading image over a text-service commit during partial replay. The shared regression now verifies both the viewport and committed bytes. Password and proxy checks resolve the selected configuration directly to avoid stale scratch builds. No replacement or publishing occurred.
+
+### 4.0 build 221 · transfer receipts
+
+Build 220 is superseded. A pending transfer snapshot contained an empty error field. The adapter treated it as a bridge failure and dropped the job ID. Keep structured job states, including failures. Match active requests only within a grant, use transfer_status without a job ID for recent records in this association, and send only counts and state in background transfer results. The original empty-error response reproduced through the stdio adapter. The fixed isolated fixture passed with a full history, real loopback uploads/downloads, simulated approval, failure details and synthetic model responses. The user subsequently authorized immediate replacement after validation. Debug and Release passed the full regression suites. A tab menu check failed to acquire focus during the first packaging run. The full rerun passed unchanged.
+
+After desktop unlock, the build 221 DMG and installed copy passed the shared window, transfer and MCP checks. The installed app was reopened and matched both the release and development bundles. Live cluster and model behavior still require separate verification.

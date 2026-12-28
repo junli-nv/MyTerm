@@ -150,7 +150,14 @@ class MouseTerminalView: LocalProcessTerminalView {
         diagnosticTrace.record(.focus, view: self)
         return result
     }
+    func returnToCodexInput() {
+        guard usesApplicationScrolling, !getTerminal().isDisplayBufferAlternate else { return }
+        scrollbackReplay.cancel()
+        if canScroll && scrollPosition < 1 { scroll(toPosition: 1) }
+    }
+
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        returnToCodexInput()
         let wasComposing = hasMarkedText()
         super.insertText(string, replacementRange: replacementRange)
         if wasComposing { diagnosticTrace.record(.compositionCommit, view: self) }

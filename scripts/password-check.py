@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='myterm-password-', dir='/tmp') as direc
     worker = threading.Thread(target=serve, daemon=True); worker.start()
     configuration = os.environ.get('MYTERM_TEST_CONFIGURATION', 'debug')
     if configuration not in ('debug', 'release'): raise ValueError('Invalid build configuration')
-    checks = next((root / '.build').glob(f'*/{configuration}/MyTermChecks'))
+    checks = root / '.build' / configuration / 'MyTermChecks'
     app = Path(os.environ.get('MYTERM_TEST_APP', str(root / 'dist/MyTerm.app')))
     subprocess.run([str(checks), '--password-integration', str(port), str(known), str(app / 'Contents/MacOS/MyTerm')], check=True, timeout=90)
     worker.join(3)

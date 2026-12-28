@@ -559,6 +559,7 @@ enum CodexBridgeCheck {
         let targets = rebound["sessions"] as? [[String: Any]] ?? []
         try require(targets.count == 1 && targets.first?["id"] as? String == reconnected.id.uuidString, "Resume exposed the old SSH binding")
         let instructions = rebound["connection_instructions"] as? String ?? ""
+        try require(instructions.contains(CodexCommandPolicy.origin) && instructions.contains("Do not execute commands or change files."), "Resume lost current read-only policy")
         try require(instructions.contains(reconnected.id.uuidString) && !instructions.contains(session.id.uuidString), "Resume context has stale SSH UUID")
         try require(instructions.contains("subsequent commands") && bridge.executionGrants[association] == nil, "Resume inherited old history/authorization")
         do {

@@ -67,7 +67,7 @@ Internal SSH analysis tabs automatically receive the selected SSH session ID; no
 
 ## SSH history and output
 
-SSH analysis tabs do not proactively read earlier SSH output on launch by default. Enable **Read existing output when connecting** in the session chooser for an initial history review. Without it, Codex waits for your task; a local cursor baseline distinguishes subsequent output without sending the initial snapshot to Codex. This is a startup workflow preference, not a history-access permission boundary. You can explicitly request earlier history later. Cursor resets or truncated terminal snapshots must be reported as coverage gaps; executed commands still require every `command_status` page through `all_output_delivered=true`.
+SSH analysis tabs do not proactively read earlier SSH output on launch by default. Enable **Read existing output when connecting** in the session chooser for an initial history review. Without it, Codex waits for your task; a local cursor baseline distinguishes subsequent output without sending the initial snapshot to Codex. This is a startup workflow preference, not a history-access permission boundary. You can explicitly request earlier history later. Cursor resets or truncated terminal snapshots must be reported as coverage gaps; command output uses sequential `command_status` pages. In MyTerm 4.0, `discard_output` can explicitly skip unread pages of finished commands. They remain unread.
 
 History choices are 500/1000/2000/5000/10000 lines and 64 KiB/256 KiB/1 MiB, defaulting to 2000 lines and 256 KiB. Either limit can truncate the result. `capture_history` freezes a snapshot; read every `read_history_page` until `next_cursor=null` to avoid gaps while output continues. Pages are at most 4000 bytes. Up to four snapshots of at most 1 MiB each are retained and cleared on revocation.
 
@@ -84,10 +84,10 @@ Removing background monitoring does **not** disable autonomous multi-step troubl
 Execution is selected by default and authorized when startup is confirmed; commands follow the configured approval mode. Uncheck it for read-only access. Configure a duration of 1–1440 minutes and a budget of 1–10000 commands; defaults are 60 minutes and 300 commands. Renew within the same tab after expiry or exhaustion.
 
 - Plans appear only in the Codex terminal; MyTerm does not capture or duplicate them. Ask Codex to revise or stop a plan, or reject the pending command in per-command mode. In Always allow mode, cancel the current command or close the Codex tab to end authorization.
-- Each command requires approval by default. The status row shows a summary; Details opens the scrollable target, reason and exact command. Choose Allow Once, Always Allow, or the session approval-mode selector. There is no Y/y shortcut.
-- Switch modes at any time. Returning to per-command approval affects future submissions, not already approved queued or running commands; use Cancel Current Command to interrupt it.
+- Each command requires approval by default. The top bar shows approval controls. Details opens the scrollable target, reason and exact command. Choose Allow Once, Always Allow, or the session approval-mode selector. There is no Y/y shortcut.
+- Switch modes at any time. Returning to per-command approval affects future submissions, not already approved queued or running commands; use Stop in the task list to interrupt it.
 - Active authorization belongs only to the current Codex tab and is not persisted. Disconnection, expiry or closing the tab invalidates it. The default approval mode can be saved; runtime changes apply only to the current tab. Renewal retains that tab’s limits and mode, resets the budget and cancels old pending or running commands.
-- One SSH tab can be associated with multiple Codex tabs. Each Codex tab has independent authorization duration, command budget, approval mode, records and output delivery progress. Starting, renewing, stopping or closing one does not replace another tab's authorization. Approved commands run serially on the same SSH transport in submission order; `queued` means approved and waiting, with no need to resubmit or re-authorize. Closing or disconnecting SSH invalidates all associated execution grants. External MCP clients can read shared sessions but cannot borrow an internal Codex tab's execution authorization.
+- One SSH tab can be associated with multiple Codex tabs. Each Codex tab has independent authorization duration, command budget, approval mode, records and output delivery progress. Starting, renewing, stopping or closing one does not replace another tab's authorization. Approved commands normally run in order. One background grant supports up to three explicitly independent jobs; `queued` means approved and waiting, with no need to resubmit or re-authorize. Closing or disconnecting SSH invalidates all associated execution grants. External MCP clients can read shared sessions but cannot borrow an internal Codex tab's execution authorization.
 
 The `execution_authorization` field reports the current UI-selected mode. With Always Allow, a submission returning a running job is expected; only `awaiting_approval` requires the approval buttons. If an older conversation still insists on default per-command approval, tell Codex that you selected Always Allow in MyTerm and want it to continue under that mode. Separate explicit task restrictions still apply. MCP tools cannot change approval mode themselves.
 
@@ -102,9 +102,17 @@ To resume troubleshooting, select the conversation and current SSH target, then 
 The execution bar fills its pane with one background: SSH Execution on the left, authorization status/renewal/approval controls in the middle, and Execution Settings on the right. Narrow split panes retain horizontal scrolling.
 
 
-Soft timeouts only notify. Hard timeouts stop the local SSH client. Remote state remains unknown. After timeout, tool cancellation or truncation, read retained output before continuing independent queries with a valid grant and remaining quota. Verify remote state before retrying side effects. After manual cancellation choose **Resume execution access** and ask Codex to continue without resetting quota.
+Soft timeouts only notify. Hard timeouts stop the local SSH client. Remote state remains unknown. After timeout, tool cancellation or truncation, read or explicitly skip remaining output before continuing independent queries with a valid grant and remaining quota. Verify remote state before retrying side effects. **Stop** cancels the selected job. **Pause execution** cancels current jobs in this tab and blocks new commands. After pausing, choose **Resume execution access** and ask Codex to continue without resetting quota.
 
 Multiline shell scripts are supported with LF newlines and tab indentation, up to 16384 UTF-8 bytes per submission by default (configurable). The entire script is available in Details, approved and executed unchanged, consuming one command allowance; per-command approval covers the whole script rather than each line. Other control characters such as NUL, ESC and CR remain rejected; convert Windows CRLF text to LF first. Use syntax supported by the remote login shell or explicitly invoke the required interpreter.
+
+MyTerm 4.0 labels MyTerm-generated SSH instructions with their source and version. They preserve explicit user restrictions and request a brief explanation of the target and purpose. Details still shows the full command. The `next_action` field is advisory and grants no permission. Use `next_offset` to read additional pages when needed. When further execution is allowed, `continue` permits independent work, `verify_and_continue` calls for checking remote state before retrying side effects, and `narrow_query` suggests a smaller query. Exit code 124 alone does not trigger a MyTerm hard timeout.
+
+### Remote logs in MyTerm 4.0
+
+For large existing logs, ask Codex to filter on the server and return only key metrics and paths. For new jobs, `execute_command.output_mode` defaults to `direct`. In a POSIX-compatible login shell, `remote_file` redirects stdout and stderr into a new private `$HOME/myterm-log-<UUID>/output.log` and prints the path. `remote_summary` also reports newline and byte counts. Neither summarizes errors automatically. Use these modes only when authorized to create logs. The full wrapper counts toward the command limit and is available for review before execution. Logs remain on the host and consume disk space. A path alone does not establish success.
+
+For finished jobs with unwanted pages, `discard_output` takes the original `session_id` and `job_id`. It reports `output_discarded=true` and `skipped_bytes` when pages remain. It leaves the read cursor and retained data intact, does not undo earlier network traffic and cannot override a user stop or expired grant. Check `can_execute_next_command` before continuing.
 
 execute_command accepts a shorter timeout_seconds. Execution timing excludes approval and queueing and remains bounded by grant expiry. Follow next_offset in command_status without skipping pages. output_complete indicates a complete result. all_retained_output_delivered means retained pages have been read. Check can_execute_next_command before proceeding. Read errors and drain timeouts still require renewal. Up to 50 records remain in memory.
 
@@ -115,13 +123,23 @@ Cancellation or timeout first requests termination of the current command’s lo
 | State | Meaning and action |
 | --- | --- |
 | `awaiting_approval` | Not approved yet; confirm or reject in the submitting Codex tab. |
-| `queued` | Approved, waiting for the same SSH transport; poll the existing `job_id`, without resubmitting. |
+| `queued` | Approved, waiting for the same SSH transport; wait for delivery or query the existing `job_id`, without resubmitting. |
 | `running` | Executing; read output pages or cancel the job to stop. |
-| `timed_out` | Hard cap reached. Read retained pages. Remote state unknown. |
-| `completed` | Finished; read all pages and check the exit code and `incomplete`. |
+| `timed_out` | Hard cap reached. Read relevant pages. Remote state unknown. |
+| `completed` | Finished; read needed pages and check the exit code and `incomplete`. |
 | `rejected` / `cancelled` / `failed` | Not executed, cancelled or failed to start; inspect the reason before continuing. |
 
-Switching back to per-command approval does not withdraw approval from queued work. Use Cancel Current Command in the current tab to cancel it. Each client must finish reading its own previous command output, without waiting for other clients to consume theirs. Expiry rejects queued jobs; renew in the existing tab before submitting them again.
+Switching back to per-command approval does not withdraw approval from queued work. Use Stop in the task list to cancel it. Each client must read or explicitly skip its own remaining command output, without waiting for other clients to consume theirs. Expiry rejects queued jobs; renew in the existing tab before submitting them again.
+
+## Agents and background jobs
+
+Choose an Agent in the SSH chooser. The default is autonomous operations. A server binding takes precedence over the global default, and a one-time choice takes precedence over both. The gear opens editable guidance, Markdown import/export, reporting and failure preferences. Read-only analysis disables command execution and transfers. Templates do not grant permission or modify AGENTS.md.
+
+Background completion is on by default for new execution connections. Compatible CLIs use a private authenticated loopback App Server per tab. When `completion_delivery=turn/start`, keep typing while the job runs. MyTerm sends a result page to the bound thread. Use `command_status` for additional pages or recovery. If initialization fails or background completion is disabled, use status queries. Codex controls the visible tool calls.
+
+Use the top bar to inspect tasks, stop one job or pause further execution. Open Details for the complete command. In normal scrollback, typing or returning to the bottom brings the input back into view. Questions sent through `ask_user` stay available in the question list. Answers never approve commands. Plain terminal questions remain in the transcript. Tab counts are on by default. System notifications and sound are opt-in.
+
+Reserve `independent=true` for unrelated read-only probes. The bridge checks the flag, grant and concurrency limit. It does not interpret shell side effects. If acknowledgement is lost, request status for the existing job. MyTerm does not replay ambiguous results.
 
 ## Compact tool records
 
@@ -129,10 +147,10 @@ Execution tool replies are compact by default: repeated command, reason and auth
 
 When a running or queued job has no new output, one `command_status` call waits up to 20 seconds, returning on output, a state change or an error. Waiting occurs in the MCP adapter, leaving app approval and cancellation responsive. Codex still displays actual tool calls, but frequent empty polling is unnecessary.
 
-Command output pages contain up to 16 KiB (UTF-8 boundaries can shorten a page), reducing calls for large outputs; every page must still be read.
+Command output pages contain up to 16 KiB (UTF-8 boundaries can shorten a page), reducing calls for large outputs.
 
 
-The execution bar has fixed control/status rows, so running/completed/queued/approval/revocation transitions do not shrink the terminal. Pending operations show a summary and approval buttons. Details opens scrollable target/reason/full-script text on demand, with selection and copying; closing it does not change execution. It never opens automatically or treats Codex TUI text as approval. Parsing and input continue during synchronized output while only completed frames are displayed; reading anchors restore after commit. See [Codex display compatibility](CODEX-DISPLAY.en.md) for design sources and regression limits.
+The execution bar uses one fixed-height row at the top, so running/completed/queued/approval/revocation transitions do not shrink the terminal. Pending operations show approval buttons. Details opens scrollable target/reason/full-script text on demand, with selection and copying; closing it does not change execution. It never opens automatically or treats Codex TUI text as approval. Parsing and input continue during synchronized output while only completed frames are displayed; reading anchors restore after commit. See [Codex display compatibility](CODEX-DISPLAY.en.md) for design sources and regression limits.
 
 ## MCP tools and approval layers
 
@@ -166,7 +184,9 @@ Default `conflict=error` preserves differing existing files and reports failures
 
 Every transfer requires active execution authorization, one allowance and separate Allow Once in MyTerm's approval bar. Command Always Allow does not approve local file access. Read-only associations cannot upload or download. Closing the association, revoking/expiring authorization or disconnecting SSH cancels work. macOS file permissions still apply. Transfer timeout defaults to 60 seconds; adjust it in this tab's Execution Settings and renew before large transfers. Remaining authorization time also bounds the transfer.
 
-Codex queries the existing `job_id`, serially at most once per second, rather than resubmitting. Status includes `phase`, `progress_bytes/total_bytes`, current-file byte progress, `transferred_bytes`, average speed, `resumed_bytes`, and completed/skipped/failed counts. `processed_bytes` counts completed/skipped items; `progress_bytes` also includes the current file. Totals are unknown while scanning. Speed excludes bytes already present at resume. Failures are limited to 50 entries/8 KiB: check `failures_truncated`. A `failed` or `cancelled` job can leave completed files and resumable partials; do not report complete success.
+The submission receipt includes a `job_id` and approval state. With `completion_delivery=turn/start`, wait for the result without polling. Otherwise query `transfer_status` with the existing ID at most once per second. If a receipt is lost, supply only `session_id` to list up to ten recent transfers in this association, newest first. Check the matching ID before retrying. Matching active requests under the same grant reuse the job without spending another allowance. A finished transfer requires fresh approval to run again. Cancellation always requires an explicit ID.
+
+A job failure retains its ID, state, partial progress and details. The automatic result contains summary counts. Query the ID for detailed errors. Status includes `phase`, `progress_bytes/total_bytes`, current-file byte progress, `transferred_bytes`, average speed, `resumed_bytes`, and completed/skipped/failed counts. `processed_bytes` counts completed/skipped items; `progress_bytes` also includes the current file. Totals are unknown while scanning. Speed excludes bytes already present at resume. Failures are limited to 50 entries/8 KiB: check `failures_truncated`. A `failed` or `cancelled` job can leave completed files and resumable partials; do not report complete success.
 
 Retrying the same sources, destinations and server configuration with fresh confirmation reuses matching partials. Upload identity checks source size and SHA-256; download identity checks canonical remote path, size, modification time and server configuration. Download identity does not depend on a transient SSH socket. Configuration changes can invalidate old partials. Mismatches preserve partials and return an error; use a new destination name or explicitly resolve the old partials. Resume validation is not a separate full hash verification of the final remote file.
 

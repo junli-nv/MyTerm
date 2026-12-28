@@ -11,15 +11,15 @@ struct CodexTargetBanner: View {
             if let target = workspace.sessions.first(where: { $0.id == targetID }) {
                 CodexConnectedTarget(session: target)
             } else { CodexTargetText(value: L10n.text("当前 SSH：") + L10n.text("SSH 已断开")) }
-        }.padding(.horizontal, 10).frame(maxWidth: .infinity).frame(height: 28)
-            .background(Color.accentColor.opacity(0.10))
+        }.frame(minWidth: 80, maxWidth: 215).frame(height: 26)
+
             .background(Color(nsColor: .controlBackgroundColor))
     }
 }
 private struct CodexConnectedTarget: View {
     @ObservedObject var session: TerminalSession
     var body: some View {
-        CodexTargetText(value: L10n.text("当前 SSH：") + session.label + " · " + (session.server?.host ?? "") + " · " + L10n.text(session.isRunning ? "已连接" : "SSH 已断开"))
+        CodexTargetText(value: (session.isRunning ? "● " : "○ " + L10n.text("SSH 已断开") + " · ") + session.label + " · " + (session.server?.host ?? ""))
     }
 }
 private struct CodexTargetText: NSViewRepresentable {

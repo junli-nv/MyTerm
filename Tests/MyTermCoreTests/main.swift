@@ -59,8 +59,8 @@ if CommandLine.arguments.count == 7, CommandLine.arguments[1] == "--forward-fixt
     print(result.detail)
     exit(result.succeeded ? 0 : 1)
 }
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--codex-execution-fixture" {
-    let arguments = try CodexExecutionPolicy.arguments(controlPath: CommandLine.arguments[2], host: "127.0.0.1", command: """
+if [3, 4].contains(CommandLine.arguments.count), CommandLine.arguments[1] == "--codex-execution-fixture" {
+    var command = """
     printf 'mux-execution-fixture\\n'
     for item in one two; do
     \tprintf '%s\\n' "$item"
@@ -70,7 +70,21 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--codex-execut
     MYTERM_END
     printf 'stderr-fixture\\n' >&2
     exit 7
-    """)
+    """
+    if CommandLine.arguments.count == 4 {
+        guard let mode = CodexOutputMode(rawValue: CommandLine.arguments[3]), mode != .direct else { exit(2) }
+        // Both ends of the fixture are on loopback. Isolate the simulated remote
+        // home under the fixture directory so teardown also removes its logs.
+        let root = URL(fileURLWithPath: CommandLine.arguments[2]).deletingLastPathComponent().path
+        guard root.hasPrefix("/private/tmp/myterm-exec-"), !root.contains("'") else { exit(2) }
+        let verbose = """
+        /usr/bin/perl -e 'print "x" x 4194304'
+        printf 'end\\n' >&2
+        exit 7
+        """
+        command = "export HOME='\(root)'\n" + (try mode.prepare(verbose, maximumBytes: 4096))
+    }
+    let arguments = try CodexExecutionPolicy.arguments(controlPath: CommandLine.arguments[2], host: "127.0.0.1", command: command)
     let job = try CodexCommandProcess(arguments: arguments, timeout: 5)
     let deadline = Date().addingTimeInterval(8)
     while Date() < deadline {

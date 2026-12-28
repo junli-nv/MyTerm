@@ -74,7 +74,15 @@ enum TerminalSearchCheck {
         print("PASS: terminal history search navigation, Unicode wraps/reflow, output anchor, alternate buffer, locale, narrow panes and zero remote input")
     }
     static func shortcuts(window: NSWindow, workspace: Workspace) throws {
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        let deadline = Date().addingTimeInterval(3)
+        while (NSApp.keyWindow !== window || window.attachedSheet != nil) && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        guard NSApp.keyWindow === window, window.attachedSheet == nil else {
+            throw ConfigurationError.invalid("Search shortcut requires the active main window after rename")
+        }
         guard let view = workspace.selected?.terminal, let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { $0.items.contains { $0.title == L10n.text("搜索终端历史…") } }),
               let index = edit.items.firstIndex(where: { $0.title == L10n.text("搜索终端历史…") }) else { throw ConfigurationError.invalid("Search menu missing") }
         let item = edit.items[index]

@@ -31,6 +31,23 @@ with tempfile.TemporaryDirectory(prefix='myterm-exec-', dir='/tmp') as directory
         assert result['state'] == 'completed' and result['exit_code'] == 7, result
         assert 'mux-execution-fixture\n' in result['output'] and 'stderr-fixture\n' in result['output'], result
         assert "one\ntwo\n$HOME 'quotes' 中文\n" in result['output'], result
+        for mode in ("remote_file", "remote_summary"):
+            result = json.loads(subprocess.check_output(
+                [str(checks), "--codex-execution-fixture", str(root / "control"), mode],
+                text=True, timeout=12))
+            assert result["state"] == "completed" and result["exit_code"] == 7
+            output = result["output"]
+            log = pathlib.Path(output.splitlines()[0].removeprefix("remote_log="))
+            assert log.parent.parent == root and log.name == "output.log"
+            assert log.stat().st_size == 4194308 and log.stat().st_mode & 0o077 == 0
+            assert log.parent.stat().st_mode & 0o077 == 0
+            with log.open("rb") as stream:
+                stream.seek(-4, 2)
+                assert stream.read() == b"end\n"
+            summary = "newlines=1 bytes=4194308\n" if mode == "remote_summary" else ""
+            assert output == f"remote_log={log}\n{summary}"
+            assert result["total_bytes"] == len(output.encode()) < 256 and not result["truncated"]
+            print(f"PASS: {mode} retained 4194308 bytes on host, returned {result['total_bytes']} bytes")
         assert master.poll() is None, 'Execution terminated the parent SSH connection'
         subprocess.run([str(checks), '--codex-upload-fixture', str(root / 'control'), str(root)], check=True, timeout=40)
         assert master.poll() is None, 'Upload terminated the parent SSH connection'

@@ -111,6 +111,28 @@ enum CodexReplayCheck {
         try require(!view.scrollbackReplay.isHolding, "Following output was unnecessarily frozen")
         feed(rows(0..<1000))
         try require(view.scrollPosition == 1, "Bottom no longer followed replayed output")
+        view.scrollTo(row: 933)
+        view.scrollHistory(lines: -20)
+        view.scrollHistory(lines: 35)
+        try require(view.scrollPosition < 1, "Input regression needs an active history viewport")
+        let beforeInput = view.bytes.count
+        view.insertText("继续", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try require(view.scrollPosition == 1 && view.getTerminal().buffer.yDisp == view.getTerminal().scrollbackRowCount &&
+                    Array(view.bytes.dropFirst(beforeInput)) == Array("继续".utf8),
+                    "Scrolling up and down then typing hid or changed the input")
+        // A text-service commit can arrive without a preceding keyDown.
+        view.scrollTo(row: 910)
+        feed(clear)
+        feed(rows(0..<200))
+        view.scrollHistory(lines: -10)
+        view.scrollHistory(lines: 20)
+        try require(view.scrollbackReplay.isHolding, "Expected partial replay during text input")
+        let beforeCommit = view.bytes.count
+        view.insertText("补充", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try require(!view.scrollbackReplay.isHolding && view.scrollPosition == 1 &&
+                    Array(view.bytes.dropFirst(beforeCommit)) == Array("补充".utf8),
+                    "Text commit left a stale history image over live input")
+        feed(rows(200..<1000))
         // A genuine clear/new transcript is bounded, even without matching text.
         view.scrollTo(row: 200); feed(clear); feed("A replacement transcript")
         try require(view.scrollbackReplay.isHolding, "Missing unmatched-replay hold")
