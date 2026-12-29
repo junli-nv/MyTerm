@@ -81,7 +81,7 @@ See the detailed [integration contract](CODEX-INTEGRATION.en.md). These are the 
 | Read-only SSH integration | Execution is supported and selected by default in the chooser, effective upon startup confirmation; uncheck for read-only |
 | Always require individual confirmation | Allow Once and session Always Allow are switchable; old prompts must not override the actual UI mode |
 | Fixed 10 minutes / 30 commands | Duration and budget are configurable and renewable in the running tab; do not restore old constants |
-| Fixed 4096 bytes / 60 seconds / 1 MiB | New defaults are 16 KiB, 600 seconds hard limit and 4 MiB. Keep saved settings. |
+| Fixed 4096 bytes / 60 seconds / 1 MiB | New defaults are 16 KiB, 1800 seconds hard limit and 4 MiB. Keep saved settings. |
 | MyTerm captures and confirms plans | Codex displays plans; MyTerm does not duplicate them, and command approval remains separate |
 | Continuous SSH monitoring | Automatic background sampling was removed; task-directed multi-step execution and result retrieval remain |
 | Read old output on connection | Default to subsequent tasks; reading existing output is optional at launch, not a history access boundary |
@@ -341,3 +341,9 @@ After desktop unlock, the build 221 DMG and installed copy passed the shared win
 Build 221 sliced the CLI arguments before the sandbox flag. The association and tool approval overrides came later, so the background adapter queried execution access without its tab identity. Both launch paths now use complete shared MCP configuration and add sandbox options separately. The background check reproduced the missing binding before the fix. It calls the adapter through the actual App Server and clicks Renew on a new tab and a restored thread. Preserve the separate unbound adapter and per-tab permission checks.
 
 The Debug and Release suites passed, including real XQuartz checks run separately for Debug. The DMG copy and installed app passed the shared authorization regression. The installed 4.0.1 app was reopened and matched the staged bundles. The SSH fixture is local and provider responses are synthetic. No live cluster or production model was used.
+
+## 2026-12-29 · MyTerm 4.0.2 (223) · Installed
+
+Renew and Apply & Renew reset the duration and budget of a live grant while keeping active, queued and pending tasks. A soft timeout only reminds you. A higher hard cap extends current work from its original start time. A lower cap affects new tasks only. Expiration still stops execution. Cancellation results include `cancel_reason`.
+
+Debug and Release suites passed, including a separate Debug XQuartz run. The DMG copy and installed app passed the shared window checks. The installed app reopened and matched the release and development copies. SSH tests used loopback and simulated model responses. Live clusters and production models were not tested.

@@ -90,7 +90,10 @@ extension CodexBackgroundCheck {
             try require((recent["jobs"] as? [[String: Any]])?.first?["job_id"] as? String == job, "Lost receipt recovery")
             let siblingJobs = try bridge.read("transfer_status", arguments: ["session_id": session.uuidString], client: sibling.uuidString)
             try require((siblingJobs["jobs"] as? [[String: Any]])?.isEmpty == true, "Sibling discovered transfer")
+            bridge.renewExecution(owner)
+            try require(record.currentState == "awaiting_approval", "Renew bypassed transfer approval")
             bridge.approveExecution(record)
+            bridge.renewExecution(owner)
             try waitFor { tab.historySnapshot().text.contains("ACK_" + direction.uppercased()) }
             let completed = try call("transfer_status", ["job_id": job])
             let actual = try Data(contentsOf: file)

@@ -14,10 +14,10 @@ public enum CodexCompletionMessage {
         // out of the envelope. Output is a bounded, untrusted command page.
         let transfer = ["upload", "download"].contains(result["operation"] as? String ?? "")
         let fields: Set<String> = transfer ? [
-            "job_id", "state", "operation", "total_items", "completed_items", "skipped_items",
+            "job_id", "state", "cancel_reason", "operation", "total_items", "completed_items", "skipped_items",
             "failed_items", "failures_truncated", "partial", "total_bytes", "processed_bytes",
             "transferred_bytes", "resumed_bytes", "next_action"
-        ] : ["job_id", "state", "output", "exit_code", "timed_out",
+        ] : ["job_id", "state", "cancel_reason", "output", "exit_code", "timed_out",
             "remote_process_state", "next_offset", "total_bytes", "truncated", "incomplete",
             "incomplete_reason", "output_complete", "all_retained_output_delivered",
             "output_mode", "can_execute_next_command", "next_action"]

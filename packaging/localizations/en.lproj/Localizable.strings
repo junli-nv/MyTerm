@@ -1058,7 +1058,7 @@
 
 "执行设置" = "Execution Settings";
 
-"应用会取消当前命令并重置授权额度。" = "Applying cancels the current command and resets the authorization budget.";
+"应用会保留当前任务并重置授权额度。" = "Applying keeps current jobs and resets the authorization budget.";
 
 "应用并继续授权" = "Apply and Renew";
 

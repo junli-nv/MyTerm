@@ -94,30 +94,56 @@ public final class CodexTransferJob {
     private let started = ProcessInfo.processInfo.systemUptime
     private var totalItems = 0, completed = 0, skipped = 0, failed = 0
     private var failures = [[String: String]]()
-    private let deadline: Date
+    private var deadline: Date
+    private var grantLimited: Bool
+    private var cancellation: String?
+    private let began = Date()
 
-    public init(request: CodexTransferRequest, arguments: [String], timeout: TimeInterval, resumeIdentity: String? = nil) {
-        self.request = request; self.deadline = Date().addingTimeInterval(timeout)
+    public init(request: CodexTransferRequest, arguments: [String], timeout: TimeInterval, resumeIdentity: String? = nil, authorization: Date? = nil) {
+        self.request = request
+        let end = began.addingTimeInterval(timeout)
+        deadline = min(end, authorization ?? end)
+        grantLimited = deadline < end
         client = SFTPClient(arguments: arguments, resumeIdentity: resumeIdentity)
         DispatchQueue.global(qos: .utility).async { self.run() }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { [weak self] in
-            guard let self else { return }
-            self.lock.lock(); let active = self.state == "running"; self.lock.unlock()
-            if active { self.cancel() }
+        scheduleTimeout(after: max(0, deadline.timeIntervalSinceNow))
+    }
+    public func extendLimits(timeout: TimeInterval, authorization: Date) {
+        lock.lock(); defer { lock.unlock() }
+        guard state == "running", !cancelled, Date() < deadline else { return }
+        let end = began.addingTimeInterval(timeout)
+        let previous = deadline
+        deadline = min(end, authorization)
+        grantLimited = deadline < end
+        if deadline < previous { scheduleTimeout(after: max(0, deadline.timeIntervalSinceNow)) }
+    }
+    private func scheduleTimeout(after delay: TimeInterval) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.cancel(reason: "transfer_timeout")
         }
     }
     public var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return state == "running" }
-    public func cancel() {
-        lock.lock(); cancelled = true; lock.unlock()
+    public func cancel(reason: String = "codex_cancelled") {
+        lock.lock()
+        guard state == "running", !cancelled else { lock.unlock(); return }
+        let remaining = deadline.timeIntervalSinceNow
+        if reason == "transfer_timeout", remaining > 0 {
+            lock.unlock(); scheduleTimeout(after: remaining); return
+        }
+        cancelled = true
+        cancellation = reason == "transfer_timeout" && grantLimited ? "authorization_expired" : reason
+        lock.unlock()
         client.cancel()
     }
     private func check() throws {
-        lock.lock(); let stopped = cancelled; lock.unlock()
-        if stopped || Date() >= deadline { throw ConfigurationError.invalid("Transfer cancelled or authorization/transfer timeout expired; completed files remain, retry the same paths to resume") }
+        lock.lock(); defer { lock.unlock() }
+        if cancelled || Date() >= deadline {
+            throw ConfigurationError.invalid("Transfer cancelled or authorization/transfer timeout expired; completed files remain, retry the same paths to resume")
+        }
     }
     public func snapshot() -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
-        return ["state": state, "phase": phase, "operation": request.direction.rawValue, "total_items": totalItems, "total_bytes": totalBytes,
+        var result: [String: Any] = ["state": state, "phase": phase, "operation": request.direction.rawValue, "total_items": totalItems, "total_bytes": totalBytes,
                 "processed_bytes": processedBytes, "completed_items": completed, "skipped_items": skipped,
                 "progress_bytes": processedBytes + currentBytes, "transferred_bytes": transferredBytes,
                 "resumed_bytes": resumedBytes, "average_bytes_per_second": Double(transferredBytes) / max(0.001, ProcessInfo.processInfo.systemUptime - started),
@@ -125,6 +151,8 @@ public final class CodexTransferJob {
                 "current_file": current, "current_file_bytes": currentBytes, "current_file_size": currentTotal, "error": message,
                 "partial": state != "completed" && (completed > 0 || currentBytes > 0),
                 "retry_guidance": "Retry the same paths and server configuration to resume matching partials; completed identical files are skipped. Source changes or identity mismatch require a new destination or explicit resolution."]
+        if let cancellation { result["cancel_reason"] = cancellation }
+        return result
     }
     private func progress(_ bytes: UInt64, total: UInt64) {
         lock.lock(); defer { lock.unlock() }
@@ -306,7 +334,11 @@ public final class CodexTransferJob {
             try check()
             lock.lock(); state = failed == 0 ? "completed" : "failed"; phase = state; current = ""; lock.unlock()
         } catch {
-            lock.lock(); state = cancelled || Date() >= deadline ? "cancelled" : "failed"; phase = state; message = error.localizedDescription; lock.unlock()
+            lock.lock()
+            state = cancelled || Date() >= deadline ? "cancelled" : "failed"
+            if state == "cancelled" && cancellation == nil { cancellation = grantLimited ? "authorization_expired" : "transfer_timeout" }
+            phase = state; message = error.localizedDescription
+            lock.unlock()
         }
     }
 }

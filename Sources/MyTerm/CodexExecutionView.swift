@@ -11,6 +11,32 @@ final class CodexExecutionRecord: Identifiable {
     var discardedFrom: Int?
     var outputMode: CodexOutputMode = .direct
     var commandTimeout: Int?
+    var shorterTimeout = false
+    var submittedLimits: CodexExecutionLimits?
+    var cancellationReason: String?
+    var recovered = false
+
+    func renew(limits: CodexExecutionLimits, deadline: Date) {
+        if !["running", "queued", "awaiting_approval"].contains(currentState) {
+            // Renewal can acknowledge a previous stop/drain failure, never unread bytes.
+            userStopped = false
+            recovered = true
+            return
+        }
+        if !shorterTimeout, let current = commandTimeout {
+            commandTimeout = max(current, limits.timeoutSeconds)
+        }
+        submittedLimits?.softTimeoutSeconds = limits.softTimeoutSeconds
+        if let original = submittedLimits {
+            submittedLimits?.transferTimeoutSeconds = max(original.transferTimeoutSeconds, limits.transferTimeoutSeconds)
+        }
+        if let commandTimeout {
+            process?.extendLimits(timeout: Double(commandTimeout), softTimeout: Double(limits.softTimeoutSeconds),
+                                  authorizationRemaining: deadline.timeIntervalSinceNow)
+        }
+        transfer?.extendLimits(timeout: Double(submittedLimits?.transferTimeoutSeconds ?? limits.transferTimeoutSeconds),
+                               authorization: deadline)
+    }
     var queuedAt: TimeInterval?
     var queueDuration: TimeInterval?
     var userStopped = false
@@ -18,7 +44,7 @@ final class CodexExecutionRecord: Identifiable {
 
     func mayContinue(after result: [String: Any]) -> Bool {
         guard !userStopped else { return false }
-        if result["incomplete"] as? Bool != true { return true }
+        if recovered || result["incomplete"] as? Bool != true { return true }
         let cause = result["incomplete_reason"] as? String
         return cause == "timeout" || cause == "output_limit" || cause == "cancelled"
     }
@@ -39,6 +65,7 @@ final class CodexExecutionRecord: Identifiable {
         if transferRequest != nil {
             value = transfer?.snapshot() ?? ["state": state, "operation": transferRequest!.direction.rawValue, "error": error]
         }
+        if let cancellationReason, value["cancel_reason"] == nil { value["cancel_reason"] = cancellationReason }
         value["job_id"] = id.uuidString; value["session_id"] = sessionID.uuidString
         if transferRequest == nil {
             if let queuedAt {
@@ -195,7 +222,7 @@ struct CodexInlineExecutionView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(L10n.text("执行设置")).font(.headline)
                     ScrollView { CodexExecutionSettings(limits: $editor.limits) }.scrollIndicators(.visible).frame(height: 380)
-                    Text(L10n.text("应用会取消当前命令并重置授权额度。"))
+                    Text(L10n.text("应用会保留当前任务并重置授权额度。"))
                     HStack {
                         Button(L10n.text("取消")) { editor.presented = false }
                         Spacer()

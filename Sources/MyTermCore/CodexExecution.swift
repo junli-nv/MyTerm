@@ -13,10 +13,10 @@ public struct CodexExecutionLimits: Codable, Equatable {
     public var outputMiB: Int
     public var alwaysAllow: Bool
     public var outputBytes: Int { outputMiB * 1048576 }
-    public init(minutes: Int = 60, commands: Int = 300, commandBytes: Int = 16384,
-                timeoutSeconds: Int = 600, outputMiB: Int = 4, alwaysAllow: Bool = false,
-                softTimeoutSeconds: Int? = nil, transferTimeoutSeconds: Int = 60) {
-        self.softTimeoutSeconds = softTimeoutSeconds ?? Self.reminder(timeoutSeconds)
+    public init(minutes: Int = 300, commands: Int = 1000, commandBytes: Int = 16384,
+                timeoutSeconds: Int = 1800, outputMiB: Int = 4, alwaysAllow: Bool = false,
+                softTimeoutSeconds: Int? = nil, transferTimeoutSeconds: Int = 600) {
+        self.softTimeoutSeconds = softTimeoutSeconds ?? (timeoutSeconds > 300 ? 300 : Self.reminder(timeoutSeconds))
         self.transferTimeoutSeconds = transferTimeoutSeconds
         self.minutes = minutes; self.commands = commands; self.commandBytes = commandBytes
         self.timeoutSeconds = timeoutSeconds; self.outputMiB = outputMiB; self.alwaysAllow = alwaysAllow
@@ -32,7 +32,7 @@ public struct CodexExecutionLimits: Codable, Equatable {
                       commandBytes: values.decode(Int.self, forKey: .commandBytes),
                       timeoutSeconds: hard, outputMiB: values.decode(Int.self, forKey: .outputMiB),
                       alwaysAllow: values.decode(Bool.self, forKey: .alwaysAllow),
-                      softTimeoutSeconds: values.decodeIfPresent(Int.self, forKey: .softTimeoutSeconds),
+                      softTimeoutSeconds: values.decodeIfPresent(Int.self, forKey: .softTimeoutSeconds) ?? Self.reminder(hard),
                       transferTimeoutSeconds: values.decodeIfPresent(Int.self, forKey: .transferTimeoutSeconds) ?? hard)
     }
 
@@ -86,21 +86,25 @@ public final class CodexCommandProcess {
     private var incompleteReason = ""
     private var started = ProcessInfo.processInfo.systemUptime
     private var ended: TimeInterval?
-    private let reminder: TimeInterval?
-    private let hardLimit: TimeInterval
+    private var reminder: TimeInterval?
+    private var hardLimit: TimeInterval
+    private var grantLimited = false
     private var timedOut = false
+    private var cancellation: String?
     private var elapsed: TimeInterval { (ended ?? ProcessInfo.processInfo.systemUptime) - started }
     private var reminderDue: Bool {
         state == "running" && !cancelled && (reminder.map { $0 < hardLimit && elapsed >= $0 } ?? false)
     }
     private let maximumOutputBytes: Int
-    public init(executable: String = "/usr/bin/ssh", arguments: [String], timeout: TimeInterval = 60, maximumOutputBytes: Int = 1048576, softTimeout: TimeInterval? = nil) throws {
+    public init(executable: String = "/usr/bin/ssh", arguments: [String], timeout: TimeInterval = 60, maximumOutputBytes: Int = 1048576, softTimeout: TimeInterval? = nil, authorization: Date? = nil) throws {
         guard timeout.isFinite, timeout > 0, timeout <= 3600,
               (1...CodexExecutionLimits.maximumOutputBytes).contains(maximumOutputBytes) else {
             throw ConfigurationError.invalid("Invalid command process limits")
         }
         reminder = softTimeout
-        hardLimit = timeout
+        let remaining = max(0.001, authorization?.timeIntervalSinceNow ?? timeout)
+        grantLimited = remaining < timeout
+        hardLimit = min(remaining, timeout)
         self.maximumOutputBytes = maximumOutputBytes
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8"]
@@ -128,14 +132,44 @@ public final class CodexCommandProcess {
             }
             state = cancelled ? "cancelled" : "completed"; lock.unlock()
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in self?.cancel(reason: "timeout") }
+        scheduleTimeout(after: hardLimit)
     }
-    public func cancel(force: Bool = false) { cancel(reason: "cancelled", force: force) }
-    private func cancel(reason: String, force: Bool = false) {
-        lock.lock(); guard state == "running", !cancelled || force else { lock.unlock(); return }
-        if reason == "timeout" && !process.isRunning { lock.unlock(); return }
-        if !cancelled { timedOut = reason == "timeout" }
-        cancelled = true; if incompleteReason.isEmpty { incompleteReason = reason }; lock.unlock()
+
+    // Limits are measured from the original launch. The existing timer checks
+    // the current deadline under the cancellation lock before taking action.
+    public func extendLimits(timeout: TimeInterval, softTimeout: TimeInterval, authorizationRemaining: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        guard state == "running", !cancelled, elapsed < hardLimit, timeout <= 3600 else { return }
+        let grantEnd = elapsed + authorizationRemaining
+        grantLimited = grantEnd < timeout
+        let previous = hardLimit
+        hardLimit = min(timeout, grantEnd)
+        if hardLimit < previous { scheduleTimeout(after: max(0, hardLimit - elapsed)) }
+        reminder = softTimeout
+    }
+    private func scheduleTimeout(after delay: TimeInterval) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.stop(reason: "command_timeout", timer: true)
+        }
+    }
+    public func cancel(force: Bool = false, reason: String = "codex_cancelled") {
+        stop(reason: reason, force: force)
+    }
+    private func stop(reason: String, force: Bool = false, timer: Bool = false) {
+        lock.lock()
+        guard state == "running", !cancelled || force else { lock.unlock(); return }
+        if timer {
+            let remaining = hardLimit - elapsed
+            if remaining > 0 { lock.unlock(); scheduleTimeout(after: remaining); return }
+            if !process.isRunning { lock.unlock(); return }
+        }
+        if !cancelled {
+            timedOut = timer && !grantLimited
+            cancellation = timer && grantLimited ? "authorization_expired" : reason
+        }
+        cancelled = true
+        if incompleteReason.isEmpty { incompleteReason = timedOut ? "timeout" : "cancelled" }
+        lock.unlock()
         if force {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             return
@@ -173,6 +207,7 @@ public final class CodexCommandProcess {
         result["soft_timeout_reached"] = reminderDue
         result["effective_timeout_seconds"] = hardLimit
         result["timed_out"] = timedOut
+        if let cancellation { result["cancel_reason"] = cancellation }
         if cancelled { result["remote_process_state"] = "unknown" }
         return result
     }

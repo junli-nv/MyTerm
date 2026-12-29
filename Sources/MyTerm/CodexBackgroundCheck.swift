@@ -40,7 +40,7 @@ enum CodexBackgroundCheck {
         bridge.start()
         let launch = CodexConversationLaunch(threadID: thread, directory: home, label: "Fixture", isNew: true)
         bridge.launchConversation(launch, target: ssh.id, history: false, execute: true,
-            limits: .init(alwaysAllow: true), profile: CodexAgent.builtins[1], valid: { true }, opened: {})
+            limits: .init(minutes: 60, alwaysAllow: true), profile: CodexAgent.builtins[1], valid: { true }, opened: {})
         try wait("Tab failed to launch", 30) { !bridge.busy }
         guard let tab = workspace.selected, tab.codexThreadID == thread else { throw ConfigurationError.invalid(bridge.message) }
         let id = bridge.executionID(for: ssh.id, tab: tab.id)
@@ -102,12 +102,23 @@ enum CodexBackgroundCheck {
         tab.terminal.send(txt: "\r")
         try wait("New input blocked behind SSH probes", 4) { tab.historySnapshot().text.contains("ACK_EXTRA") }
         try require(bridge.executionRecords.filter(\.isRunning).count == 2, "Additional instruction arrived after jobs finished")
+        let originals = bridge.executionRecords.map { ($0.id, $0.authorization, $0.process) }
+        try pressRenew(bridge, session: ssh.id, tab: tab.id)
+        bridge.renewExecution(id, owner: tab.id, limits: .init(minutes: 300, commands: 420, alwaysAllow: true))
+        try require(bridge.executionRecords.count == 2 && bridge.remainingExecutionCommands(id) == 420 &&
+                    zip(bridge.executionRecords, originals).allSatisfy { job, old in
+                        job.id == old.0 && job.authorization == old.1 && job.process === old.2 &&
+                        job.isRunning && job.process?.progress.cancelled == false
+                    }, "Renew or Apply cancelled/replaced a live SSH job")
         try wait("Completion acknowledgement timeout") {
             bridge.executionRecords.allSatisfy { !$0.isRunning && $0.deliveredOffset > 0 }
         }
         try wait("No automatic continuation") { tab.historySnapshot().text.contains("ACK_JOBS") }
+        print("PASS: toolbar renewal + 300-minute settings kept both SSH jobs and completion delivery")
         _ = try call("ask_user", ["question": "Which node?", "options": ["NODE_ALPHA", "NODE_BETA"]])
         guard let question = bridge.questions.first else { throw ConfigurationError.invalid("Missing question") }
+        bridge.renewExecution(id)
+        guard bridge.questions.first?.id == question.id else { throw ConfigurationError.invalid("Renew lost question") }
         bridge.answer(question, text: "NODE_BETA")
         try wait("Answer did not reach the same thread") { tab.historySnapshot().text.contains("ACK_ANSWER") }
         try checkTransfers(bridge: bridge, owner: id, session: ssh.id, tab: tab, root: root)
@@ -119,7 +130,7 @@ enum CodexBackgroundCheck {
         try require(channel.closed && bridge.executionGrants[id] == nil, "Closing tab retained its grant")
         let resume = CodexConversationLaunch(threadID: thread, directory: home, label: "Restored", isNew: false)
         bridge.launchConversation(resume, target: ssh.id, history: false, execute: true,
-            limits: .init(alwaysAllow: false), profile: CodexAgent.builtins[1], valid: { true }, opened: {})
+            limits: .init(minutes: 60, alwaysAllow: false), profile: CodexAgent.builtins[1], valid: { true }, opened: {})
         try wait("Restore failed", 30) { !bridge.busy }
         guard let restored = workspace.selected, restored.codexThreadID == thread, restored.id != tab.id else {
             throw ConfigurationError.invalid("Missing resumed tab")
@@ -154,7 +165,7 @@ enum CodexBackgroundCheck {
         bridge.approveExecution(job)
         try wait("Renewed command never completed") { !job.isRunning && job.deliveredOffset > 0 }
         let output = try rpc("command_status", ["session_id": ssh.id.uuidString, "job_id": job.id.uuidString, "offset": 0])
-        try require(output["state"] as? String == "completed" && bridge.remainingExecutionCommands(newID) == 299,
+        try require(output["state"] as? String == "completed" && bridge.remainingExecutionCommands(newID) == 999,
                     "Wrong job state or quota after renewal")
         try require(output["output"] as? String == "AUTH_OK" && output["exit_code"] as? Int == 0 &&
                     bridge.remainingExecutionCommands(sibling) == 7 && bridge.executionGrants[sibling] == siblingDeadline,

@@ -147,7 +147,7 @@ final class CodexBridge: ObservableObject {
         executionCounts = executionCounts.filter { live.contains($0.key) }
         expiredExecution.formIntersection(live)
     }
-    func grantExecution(_ sessionID: UUID, limits: CodexExecutionLimits? = nil, association: UUID? = nil) throws {
+    func grantExecution(_ sessionID: UUID, limits: CodexExecutionLimits? = nil, association: UUID? = nil, renewing: Bool = false) throws {
         let id = association ?? sessionID
         guard !lockedReadOnly.contains(id) else { throw ConfigurationError.invalid("Read-only Agent") }
         let selectedLimits = limits ?? limitsForExecution(id)
@@ -156,12 +156,29 @@ final class CodexBridge: ObservableObject {
               let context = session.connectionContext, FileManager.default.fileExists(atPath: context.controlPath) else {
             throw ConfigurationError.invalid("SSH connection is not ready for execution")
         }
-        guard executionGrants[id] == nil else { return }
+        let active = executionGrants[id] != nil
+        guard !active || renewing else { return }
+        // A renewal on the same live transport keeps the grant identity used
+        // by queued work, pending replies and completion acknowledgements.
+        let deadline = Date().addingTimeInterval(Double(selectedLimits.minutes) * 60)
+        if active {
+            guard executionTargets[id] == sessionID, executionContexts[id] == context.controlPath,
+                  let authorization = executionAuthorizations[id] else {
+                throw ConfigurationError.invalid("SSH connection changed. Reconnect before renewing.")
+            }
+            for job in executionRecords where job.associationID == id && job.authorization == authorization {
+                job.renew(limits: selectedLimits, deadline: deadline)
+            }
+        } else {
+            executionAuthorizations[id] = UUID()
+        }
         executionTargets[id] = sessionID
         expiredExecution.remove(id)
         executionLimits[id] = selectedLimits
         if selectedLimits.alwaysAllow { alwaysAllowedExecution.insert(id) } else { alwaysAllowedExecution.remove(id) }
-        executionGrants[id] = Date().addingTimeInterval(Double(selectedLimits.minutes) * 60); executionCounts[id] = 0; executionContexts[id] = context.controlPath; executionAuthorizations[id] = UUID()
+        executionGrants[id] = deadline
+        executionCounts[id] = 0
+        executionContexts[id] = context.controlPath
         if let channel = appServers[id]?.channel, !channel.closed { completionChannels[id] = channel }
         if executionTimer == nil {
             executionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -176,9 +193,16 @@ final class CodexBridge: ObservableObject {
                 throw ConfigurationError.invalid("请先开启共享并连接关联的 SSH 会话。")
             }
             try limits?.validate()
-            allowed.insert(target)
-            revokeExecution(id)
-            try grantExecution(target, limits: limits, association: id)
+            reconcileExecution()
+            guard owner == nil || executionOwners[id] == nil || executionOwners[id] == owner else {
+                throw ConfigurationError.invalid("Cannot renew another tab's grant")
+            }
+            let inserted = allowed.insert(target).inserted
+            do { try grantExecution(target, limits: limits, association: id, renewing: true) }
+            catch {
+                if inserted { allowed.remove(target) }
+                throw error
+            }
             if let owner { executionOwners[id] = owner }
             executionAccessMessages.removeValue(forKey: id)
         } catch { executionAccessMessages[id] = error.localizedDescription }
@@ -189,7 +213,7 @@ final class CodexBridge: ObservableObject {
         for id in ids { forgetExecutionAssociation(id) }
     }
     private func forgetExecutionAssociation(_ id: UUID) {
-        revokeExecution(id)
+        revokeExecution(id, reason: "session_closed")
         appServers.removeValue(forKey: id)?.stop()
         questions.removeAll { $0.owner == id }
         tabTitles.removeValue(forKey: id)
@@ -224,7 +248,7 @@ final class CodexBridge: ObservableObject {
         }
     }
 
-    func revokeExecution(_ id: UUID) {
+    func revokeExecution(_ id: UUID, reason: String = "authorization_revoked") {
         completionChannels.removeValue(forKey: id)?.cancelPending()
         for index in questions.indices where questions[index].owner == id && questions[index].sending {
             questions[index].sending = false
@@ -233,15 +257,22 @@ final class CodexBridge: ObservableObject {
         awaitingCompletion.subtract(executionRecords.filter { $0.associationID == id }.map(\.id))
         if alwaysAllowedExecution.contains(id) { alwaysAllowedExecution.remove(id) }
         executionGrants.removeValue(forKey: id); executionContexts.removeValue(forKey: id); executionAuthorizations.removeValue(forKey: id)
-        for record in executionRecords where record.associationID == id { cancelExecution(record) }
+        for record in executionRecords where record.associationID == id { cancelExecution(record, reason: reason) }
     }
     func revokeAllExecution() {
         for id in Array(executionGrants.keys) { revokeExecution(id) }
     }
     func reconcileExecution(now: Date = Date()) {
         for (id, deadline) in executionGrants {
-            if deadline <= now { expiredExecution.insert(id) }
-            if deadline <= now || !allowed.contains(executionTargets[id] ?? id) || workspace?.sessions.contains(where: { $0.id == executionTargets[id] && $0.isRunning && $0.connectionContext?.controlPath == executionContexts[id] }) != true { revokeExecution(id) }
+            if deadline <= now {
+                expiredExecution.insert(id)
+                revokeExecution(id, reason: "authorization_expired")
+                continue
+            }
+            if !allowed.contains(executionTargets[id] ?? id) { revokeExecution(id); continue }
+            if workspace?.sessions.contains(where: { $0.id == executionTargets[id] && $0.isRunning && $0.connectionContext?.controlPath == executionContexts[id] }) != true {
+                revokeExecution(id, reason: "ssh_disconnected")
+            }
         }
     }
     func pauseAll(_ id: UUID) {
@@ -249,7 +280,7 @@ final class CodexBridge: ObservableObject {
         latest.userStopped = true
         for record in executionRecords where record.associationID == id {
             awaitingCompletion.remove(record.id)
-            if ["running", "queued", "awaiting_approval"].contains(record.currentState) { cancelExecution(record) }
+            if ["running", "queued", "awaiting_approval"].contains(record.currentState) { cancelExecution(record, reason: "user_paused") }
         }
     }
     func userStop(_ record: CodexExecutionRecord, force: Bool) {
@@ -267,9 +298,12 @@ final class CodexBridge: ObservableObject {
         executionRecords.last { $0.associationID == id && $0.authorization == executionAuthorizations[id] && $0.userStopped }
     }
 
-    func cancelExecution(_ record: CodexExecutionRecord, force: Bool = false) {
-        if ["awaiting_approval", "queued"].contains(record.state) { record.state = "rejected" }
-        record.process?.cancel(force: force); record.transfer?.cancel(); refreshExecutionLabels(); objectWillChange.send()
+    func cancelExecution(_ record: CodexExecutionRecord, force: Bool = false, reason: String = "user_cancelled") {
+        if ["awaiting_approval", "queued"].contains(record.state) {
+            record.state = "rejected"
+            record.cancellationReason = reason
+        }
+        record.process?.cancel(force: force, reason: reason); record.transfer?.cancel(reason: reason); refreshExecutionLabels(); objectWillChange.send()
     }
     func approveExecution(_ record: CodexExecutionRecord) {
         reconcileExecution()
@@ -301,21 +335,21 @@ final class CodexBridge: ObservableObject {
             }
             do {
                 if let start = record.queuedAt { record.queueDuration = ProcessInfo.processInfo.systemUptime - start }
-                let limits = limitsForExecution(record.associationID)
+                let limits = record.submittedLimits ?? limitsForExecution(record.associationID)
                 if let request = record.transferRequest {
                     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
                     let identity = String(decoding: try encoder.encode(server), as: UTF8.self)
                     record.transfer = CodexTransferJob(request: request,
                         arguments: CodexTransferRequest.sftpArguments(controlPath: context.controlPath, host: server.host),
-                        timeout: min(Double(limits.transferTimeoutSeconds), max(0.001, deadline.timeIntervalSinceNow)), resumeIdentity: identity)
+                        timeout: Double(limits.transferTimeoutSeconds), resumeIdentity: identity, authorization: deadline)
                     record.state = "running"
                     continue
                 }
                 let arguments = try CodexExecutionPolicy.arguments(controlPath: context.controlPath, host: server.host,
                                                                    command: record.command, maximumBytes: limits.commandBytes)
                 record.process = try CodexCommandProcess(arguments: arguments,
-                    timeout: min(Double(record.commandTimeout ?? limits.timeoutSeconds), max(0.001, deadline.timeIntervalSinceNow)),
-                    maximumOutputBytes: limits.outputBytes, softTimeout: Double(limits.softTimeoutSeconds))
+                    timeout: Double(record.commandTimeout ?? limits.timeoutSeconds),
+                    maximumOutputBytes: limits.outputBytes, softTimeout: Double(limits.softTimeoutSeconds), authorization: deadline)
                 record.state = "running"
             } catch { record.state = "failed"; record.error = error.localizedDescription }
         }
@@ -408,12 +442,14 @@ final class CodexBridge: ObservableObject {
             record.outputMode = mode
             record.independent = independent
             let cap = limitsForExecution(association).timeoutSeconds
+            record.submittedLimits = limitsForExecution(association)
             record.commandTimeout = cap
             if let value = arguments["timeout_seconds"] {
                 guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
                       (1...cap).contains(n.intValue), n.doubleValue == Double(n.intValue) else {
                     throw ConfigurationError.invalid("timeout_seconds must be an integer from 1 to \(cap)")
                 }
+                record.shorterTimeout = n.intValue < cap
                 record.commandTimeout = n.intValue
             }
             trimExecutionHistory()
@@ -452,7 +488,7 @@ final class CodexBridge: ObservableObject {
             guard arguments["force"] == nil || (arguments["force"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true else {
                 throw ConfigurationError.invalid("force must be a boolean")
             }
-            cancelExecution(record, force: arguments["force"] as? Bool ?? false)
+            cancelExecution(record, force: arguments["force"] as? Bool ?? false, reason: "codex_cancelled")
         }
         let raw = arguments["offset"] as? NSNumber
         guard arguments["offset"] == nil || raw != nil else { throw ConfigurationError.invalid("Invalid output offset") }
@@ -481,7 +517,7 @@ final class CodexBridge: ObservableObject {
                   let record = executionRecords.first(where: { $0.id.uuidString == job && $0.associationID == association && $0.transferRequest != nil }) else {
                 throw ConfigurationError.invalid("Unknown transfer job for this association")
             }
-            if name == "cancel_transfer" { cancelExecution(record) }
+            if name == "cancel_transfer" { cancelExecution(record, reason: "codex_cancelled") }
             return try record.snapshot()
         }
         guard pausedCommand(association) == nil else { throw ConfigurationError.invalid("Stopped by user") }
@@ -504,6 +540,7 @@ final class CodexBridge: ObservableObject {
         // Transfers access local data: command Always Allow does not approve this separate operation.
         // The source list, destination, exclusions and conflict policy are shown in the existing approval bar.
         let record = CodexExecutionRecord(sessionID: session.id, label: session.label, command: request.summary, associationID: association)
+        record.submittedLimits = limitsForExecution(association)
         record.transferRequest = request; record.reason = reason
         record.authorization = executionAuthorizations[association]!
         trimExecutionHistory()
@@ -992,7 +1029,7 @@ final class CodexBridge: ObservableObject {
                 } else { self?.loginStatus = "登录未完成，请查看 Codex 标签中的提示。" }
             } : { [weak self] _ in if let sessionID, let openedTabID { if let self {
                 let key = self.executionID(for: sessionID, tab: openedTabID)
-                self.revokeExecution(key)
+                self.revokeExecution(key, reason: "session_closed")
                 self.appServers.removeValue(forKey: key)?.stop()
             } } })
             if let conversation {
